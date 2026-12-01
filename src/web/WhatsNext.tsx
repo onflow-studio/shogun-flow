@@ -1,7 +1,7 @@
 // What's next: what the project's product manager suggests, and where the work stands. Calm by design,
 // one idea per block: the goal, the suggestions to accept or reject, what is being worked on now (one
 // line per live run, its stage and how long), what is lined up after it (each with what it waits for).
-// The conversation with the product manager is on Plan; a link leads there.
+// The conversation with the product manager is on the Backlog page; a link leads there.
 import { useState } from "react";
 import { answering, type Failure, useAnswering } from "./answering.ts";
 import { get, issueRef, type LinedUp, type LinedUpIssue, link, type NowItem, post, scoped, type Suggestion, type WhatsNextView } from "./api.ts";
@@ -21,7 +21,7 @@ const NOW_HUES: Record<NowStage, string> = { planning: stageHue("planning"), bui
 export function TalkOnPlan({ project, className = "" }: { project: string | null; className?: string }) {
   return (
     <a href={boardHref("plan", project)} className={`text-13 text-accent no-underline hover:underline ${className}`} data-talk-on-plan>
-      Talk to your product manager on Plan →
+      Sort the backlog, or talk to your product manager →
     </a>
   );
 }
@@ -177,7 +177,7 @@ export function WhatsNextBlocks({ project, view, busy, failures, onAnswer, onErr
           </ul>
         ) : (
           <div className="px-page py-3 text-13 text-muted" data-no-suggestions>
-            <p>no suggestions. ask the product manager on Plan, or it reads the backlog every 6 hours when it is on.</p>
+            <p>no suggestions. ask the product manager on Backlog, or it reads the backlog every 6 hours when it is on.</p>
             {!view.role.on &&
               (view.role.exists ? (
                 <div className="mt-2 flex flex-wrap items-center gap-3" data-pm-off>

@@ -38,6 +38,8 @@ PROPOSE plan #13: the right next step, but it says nothing about when it is done
 PROPOSE next #14 at 2: it serves the goal, after the two already lined up
 PROPOSE later #15: a real idea for next quarter's goal, not this one
 PROPOSE wont-do #16: it goes against the goal
+PROPOSE done #19: the owner says it works, and the code on the base does what it asks
+PROPOSE human #20: it needs a real phone in hand, which no agent has
 PROPOSE duplicate #17 of #9: the same crash, reported twice
 PROPOSE split #18: Add the export endpoint | Add the export button | Document the export
 PROPOSE file: Export the cart as CSV
@@ -55,6 +57,8 @@ END PROPOSE
 - **plan**: queue it to plan: a planner writes it up first, and the plan comes back to the owner.
 - **next**: line it up on the next list at a rank (1 first), for the backlog pull to take when the queue is short.
 - **later**, **wont-do**, **duplicate**, **split** as written.
+- **human**: the owner's own task, when no agent in a sandbox can do it: it needs a real device, an account or a login only the owner has, a purchase, a call, or a decision that is theirs. Never propose build or plan for such an issue. Accepted, it is labelled `human task` and shows in the owner's Human Inbox; if part of it is code an agent could write, propose a split instead.
+- **done**: close it as done. When the owner says an issue is already done, or the code on the base already does what it asks: propose it, never tell the owner to close it on the tracker themselves. While they sort the backlog, the issue's card then offers Already done as your call.
 - **file**: a new issue, when the owner names a gap the backlog does not cover, or you find one reading the code. Its title on the `PROPOSE file:` line, its body on the lines under it (the what, the why, and a `Done when:` line), then `END PROPOSE`. `PROPOSE file and build:` when one builder could finish it in a day: accepted, it is filed and queued to build at once. Accepted, it is filed on the tracker word for word as you wrote it; a body of a few paragraphs at most.
 
 {{filing}}

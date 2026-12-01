@@ -14,7 +14,7 @@ import { get, type PipelineItem, type PipelineView, type State, type TimelineIte
 import { ProjectTag, RoleChip, splitArea } from "./cards.tsx";
 import { fetchCard, type IssueCardData, IssueRef, RefText } from "./IssueHover.tsx";
 import { Markdown } from "./Markdown.tsx";
-import { COLUMNS, type ColumnKey, inboxButton, type NowState, panelSteps, shownLabels, stateOf, trackAt } from "./now.ts";
+import { TRACK, type ColumnKey, inboxButton, type NowState, panelSteps, shownLabels, stateOf, trackAt } from "./now.ts";
 import { boardHref } from "./route.ts";
 
 interface PanelData {
@@ -80,7 +80,7 @@ export function IssuePanel({ project, issue, onClose, tick }: { project: string;
   const title = data?.card?.title ?? data?.item?.title ?? data?.timeline?.title ?? "";
   const { area, title: words } = splitArea(title);
   const labels = shownLabels([...(area ? [area] : []), ...(data?.card?.labels ?? [])]);
-  const at = data?.stage === "merged" || data?.stage === "live" ? COLUMNS.length : trackAt(data?.stage);
+  const at = data?.stage === "merged" || data?.stage === "live" ? TRACK.length : trackAt(data?.stage);
   const st = data?.state;
   const pr = data?.item?.pr ?? data?.timeline?.pr ?? data?.card?.line?.pr ?? null;
   const url = data?.card?.url || data?.item?.url || data?.timeline?.url || "";
@@ -119,7 +119,7 @@ export function IssuePanel({ project, issue, onClose, tick }: { project: string;
           {data && (
             <>
               <ol className="ip-track" aria-label="where it stands">
-                {COLUMNS.map((c, n) => (
+                {TRACK.map((c, n) => (
                   <li key={c.key} data-at={n < at ? "done" : n === at ? "now" : undefined} aria-current={n === at ? "step" : undefined}>
                     {c.name}
                   </li>

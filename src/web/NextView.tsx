@@ -1,14 +1,15 @@
-// Next (SPEC "Next"): what's coming. Three lists, filtered to every project or one, and a link to the product
-// manager's conversation on Plan:
-// Up next (the ranked next list, numbered), Backlog (open issues nobody queued) and Waiting (parked, or held by a
-// label). Each row's ⋮ moves it: build now, plan first, up next, park, drop. Data: each project's issues audit and
-// its parked issues, read again on the board's tick; the issues already in motion are Now's and left out.
+// Next (SPEC "Next"): what's coming. Three lists, filtered to every project or one, and a link to the Backlog page:
+// Queued (waiting for an agent, to build or to be written up), Up next (the ranked next list, numbered) and Waiting
+// (parked, or held by a label). Each row's ⋮ moves it: build now, write up first, up next, back to the backlog,
+// park, drop. Data: each project's issues audit, pipeline and parked issues, read again on the board's tick; what an
+// agent has in hand is Now's, and the open issues nobody decided on are the Backlog page's.
 
 import { type DragEvent, type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
 import { get, type IssueAudit, type ParkView, type PipelineView, post, scoped } from "./api.ts";
 import { projectHue, shortProject, splitArea } from "./cards.tsx";
 import { IssueRef } from "./IssueHover.tsx";
 import { groupRows, type NextRow, nextLists, unusualFlags, waitWords } from "./next.ts";
+import { capNote } from "./now.ts";
 import { boardHref } from "./route.ts";
 import { type BoardViewProps, PageHeader } from "./Shell.tsx";
 import { TalkOnPlan } from "./WhatsNext.tsx";
@@ -66,15 +67,26 @@ function RowMenu({ row, lined, onMove, onPark, onClose }: { row: NextRow; lined:
     <div ref={box} className="next-menu" role="menu" aria-label={`move ${row.issue.title}`}>
       {step === "menu" && (
         <>
-          <button type="button" role="menuitem" onClick={() => onMove("build")}>
-            Build now
-          </button>
-          <button type="button" role="menuitem" onClick={() => onMove("plan")}>
-            Plan first
-          </button>
-          <button type="button" role="menuitem" onClick={() => onMove(lined ? "off" : "next")}>
-            {lined ? "Take off Up next" : "Up next"}
-          </button>
+          {row.to !== "build" && (
+            <button type="button" role="menuitem" onClick={() => onMove("build")}>
+              Build now
+            </button>
+          )}
+          {row.to !== "plan" && (
+            <button type="button" role="menuitem" onClick={() => onMove("plan")}>
+              Write up first
+            </button>
+          )}
+          {!lined && (
+            <button type="button" role="menuitem" onClick={() => onMove("next")}>
+              Up next
+            </button>
+          )}
+          {(lined || row.to) && (
+            <button type="button" role="menuitem" onClick={() => onMove("off")}>
+              Back to the backlog
+            </button>
+          )}
           <button type="button" role="menuitem" onClick={() => setStep("park")}>
             Park…
           </button>
@@ -140,6 +152,7 @@ function Row({ row, rank, lined = false, open, busy, onMenu, onMove, onPark, dra
         {title}
       </span>
       <span className="flags">
+        {row.to && <span className="flag">{row.to === "plan" ? "to write up" : "to build"}</span>}
         {row.why && <span className="flag wait">{row.why}</span>}
         {row.issue.waits && !row.why && (
           <span className="flag" title={row.issue.waits}>
@@ -179,7 +192,7 @@ function ProjectHead({ project, n }: { project: string; n: number }) {
   );
 }
 
-export function NextView({ project, projects, search, tick, onError }: BoardViewProps) {
+export function NextView({ project, projects, overview, search, tick, onError }: BoardViewProps) {
   const shown = useMemo(() => (project ? [project] : projects), [project, projects]);
   const { audits, parks, pipelines, failed, setAudit, setPark } = useNextData(shown, tick);
   const [menu, setMenu] = useState<string | null>(null);
@@ -191,6 +204,7 @@ export function NextView({ project, projects, search, tick, onError }: BoardView
   const ranks = new Map<string, number>();
   for (const r of nextLists(shown, audits, parks, "", pipelines).upNext) ranks.set(keyOf(r), [...ranks.keys()].filter((k) => k.startsWith(`${r.project}|`)).length + 1);
   const all = !project;
+  const cap = capNote(project ? overview?.projects.find((r) => r.project === project)?.maxAgents : overview?.maxAgents);
   const loading = shown.some((p) => !audits[p] && !failed[p]);
 
   const work = (r: NextRow, job: () => Promise<void>) => {
@@ -277,19 +291,27 @@ export function NextView({ project, projects, search, tick, onError }: BoardView
               Could not read {shortProject(p)}'s issues: {failed[p]}
             </p>
           ))}
-          <section aria-label="Up next">
-            <SectionHead title="Up next" count={lists.upNext.length} hint={lists.upNext.length > 1 && !search.query ? "pulled into Ready as places free up · drag to order" : "pulled into Ready as places free up"} />
-            {lists.upNext.length ? (
-              grouped(lists.upNext, true)
+          <section aria-label="Queued">
+            <SectionHead title="Queued" count={lists.queued.length} hint={cap ? `an agent starts each as a place frees up · ${cap}` : "an agent starts each as a place frees up"} />
+            {lists.queued.length ? (
+              grouped(lists.queued, false)
             ) : (
               <div className="next-empty">
-                <b>Nothing lined up.</b> Agents take what is here, top first, whenever a place frees up. Use ⋮ on a backlog issue, or sort the intake backlog on Plan.
+                {loading ? (
+                  "Reading the issues…"
+                ) : search.query ? (
+                  "No queued issue matches."
+                ) : (
+                  <>
+                    <b>Nothing queued.</b> Agents have nothing to start. Sort the <a href={boardHref("plan", project)}>backlog</a> to queue some.
+                  </>
+                )}
               </div>
             )}
           </section>
-          <section aria-label="Backlog">
-            <SectionHead title="Backlog" count={lists.backlog.length} hint="open, nobody committed" />
-            {lists.backlog.length ? grouped(lists.backlog, false) : <div className="next-empty">{loading ? "Reading the issues…" : search.query ? "No backlog issue matches." : "No open issues."}</div>}
+          <section aria-label="Up next">
+            <SectionHead title="Up next" count={lists.upNext.length} hint={lists.upNext.length > 1 && !search.query ? "queued on their own, top first, when the queue runs low · drag to order" : "queued on their own, top first, when the queue runs low"} />
+            {lists.upNext.length ? grouped(lists.upNext, true) : <div className="next-empty">{search.query ? "No lined-up issue matches." : "Nothing lined up behind the queue."}</div>}
           </section>
           {lists.waiting.length > 0 && (
             <section aria-label="Waiting">

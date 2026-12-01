@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { BoardCard, PipelineItem, PipelineView, Run } from "../src/web/api.ts";
-import { capNote, firstSentence, groups, humanTask, inboxButton, matches, needsVerb, nowBoard, panelSteps, placeOnly, pulseOf, SHOW, shownLabels, trackAt } from "../src/web/now.ts";
+import { capNote, firstSentence, groups, humanTask, inboxButton, matches, needsVerb, nowBoard, panelSteps, placeOnly, pulseOf, queuedOnly, SHOW, shownLabels, TRACK, trackAt } from "../src/web/now.ts";
 
 const P = "acme/widgets";
 const item = (issue: string, over: Partial<PipelineItem> = {}): PipelineItem => ({ issue, title: `Sample issue ${issue}`, url: `https://github.com/${P}/issues/${issue}`, run: null, role: null, pr: null, held: null, at: null, ...over });
@@ -13,10 +13,15 @@ const card = (id: number, over: Partial<BoardCard> = {}): BoardCard => ({ id, pr
 const col = (cols: ReturnType<typeof nowBoard>, key: string) => cols.find((c) => c.key === key)!;
 
 describe("Now's board", () => {
-  it("lays out five columns and leaves merged out", () => {
-    const cols = nowBoard({ pipelines: [{ project: P, view: view({ merged: [item("1")], waiting: [item("2")] }) }], runs: [], cards: [] });
-    expect(cols.map((c) => c.name)).toEqual(["Planning", "Ready", "Building", "Review", "To merge"]);
-    expect(cols.flatMap((c) => c.cards.map((x) => x.issue))).toEqual(["2"]);
+  it("lays out four columns, leaving merged out and what only waits for an agent to Next", () => {
+    const cols = nowBoard({ pipelines: [{ project: P, view: view({ merged: [item("1")], waiting: [item("2")], planning: [item("3"), item("4", { run: "r4", role: "planner" })], building: [item("5")] }) }], runs: [], cards: [] });
+    expect(cols.map((c) => c.name)).toEqual(["Writing up", "Building", "Review", "To merge"]);
+    expect(cols.flatMap((c) => c.cards.map((x) => x.issue))).toEqual(["4", "5"]);
+    expect(queuedOnly("waiting", item("2"))).toBe(true);
+    expect(queuedOnly("planning", item("3"))).toBe(true);
+    expect(queuedOnly("planning", item("4", { run: "r4" }))).toBe(false);
+    expect(queuedOnly("building", item("5"))).toBe(false);
+    expect(TRACK.map((c) => c.name)).toEqual(["Writing up", "Queued", "Building", "Review", "To merge"]);
   });
 
   it("marks a live run with the light and what it does; an idle one is not live", () => {
@@ -44,13 +49,13 @@ describe("Now's board", () => {
     expect(col(cols, "ready").cards[0]!.state.verb).toBe("decide on the merge");
   });
 
-  it("says what an issue waits for, but nothing for a place, which Ready's header says once", () => {
+  it("says what an issue waits for, but nothing for a place, which Queued's header says once", () => {
     const cols = nowBoard({
-      pipelines: [{ project: P, view: view({ waiting: [item("1", { held: "waits for #4, #5", waitsOn: { ids: ["4", "5"], sub: false } }), item("2", { held: "the cap of 3 is reached" }), item("3", { held: "the machine's cap of 4 is reached" }), item("6", { held: "labelled shogun:hold" })] }) }],
+      pipelines: [{ project: P, view: view({ building: [item("1", { held: "waits for #4, #5", waitsOn: { ids: ["4", "5"], sub: false } }), item("2", { held: "the cap of 3 is reached" }), item("3", { held: "the machine's cap of 4 is reached" }), item("6", { held: "labelled shogun:hold" })] }) }],
       runs: [],
       cards: [],
     });
-    const w = col(cols, "waiting").cards;
+    const w = col(cols, "building").cards;
     expect(w[0]!.state.after).toEqual(["4", "5"]);
     expect(w[1]!.state).toMatchObject({ after: null, hold: null });
     expect(w[2]!.state.hold).toBeNull();
@@ -63,8 +68,8 @@ describe("Now's board", () => {
 
   it("shows the later hold for planned issues with blockers and sub-issues alike", () => {
     const cols = nowBoard({ pipelines: [{ project: P, view: view({ planning: [
-      item("2", { held: "to plan once a place is free (then waits for #4)" }),
-      item("3", { held: "to plan once a place is free (then waits for its sub-issues (#5))" }),
+      item("2", { run: "p2", held: "to plan once a place is free (then waits for #4)" }),
+      item("3", { run: "p3", held: "to plan once a place is free (then waits for its sub-issues (#5))" }),
     ] }) }], runs: [], cards: [] });
     expect(col(cols, "planning").cards.map((c) => c.state.hold)).toEqual([
       "to plan once a place is free (then waits for #4)",
@@ -75,11 +80,11 @@ describe("Now's board", () => {
   it("leaves parents and the owner's tasks out, and keeps a parent's parts together under it", () => {
     const parent = item("10", { title: "[Export] Export in three formats", held: "waits for its sub-issues (#11, #12)", waitsOn: { ids: ["11", "12"], sub: true } });
     const cols = nowBoard({
-      pipelines: [{ project: P, view: view({ waiting: [parent, item("11"), item("20"), item("12", { run: null }), item("13", { held: "labelled human task" })], building: [] }) }],
+      pipelines: [{ project: P, view: view({ building: [parent, item("11"), item("20"), item("12", { run: null }), item("13", { held: "labelled human task" })] }) }],
       runs: [],
       cards: [card(1, { issue: "12" })],
     });
-    const w = col(cols, "waiting");
+    const w = col(cols, "building");
     // The part that needs the owner lifts its whole group to the top.
     expect(w.cards.map((c) => c.issue)).toEqual(["12", "11", "20"]);
     const g = groups(w, false);
@@ -91,7 +96,7 @@ describe("Now's board", () => {
 
   it("folds a long column after six", () => {
     const many = Array.from({ length: 9 }, (_, i) => item(String(i + 1)));
-    const w = col(nowBoard({ pipelines: [{ project: P, view: view({ waiting: many }) }], runs: [], cards: [] }), "waiting");
+    const w = col(nowBoard({ pipelines: [{ project: P, view: view({ building: many }) }], runs: [], cards: [] }), "building");
     expect(groups(w, false).flatMap((g) => g.cards)).toHaveLength(SHOW);
     expect(groups(w, true).flatMap((g) => g.cards)).toHaveLength(9);
   });
@@ -103,8 +108,8 @@ describe("Now's board", () => {
     expect(matches(c, "upload")).toBe(true);
     expect(matches(c, "export")).toBe(false);
     expect(matches({ issue: "WID-7", title: "x" }, "wid-7")).toBe(true);
-    const cols = nowBoard({ pipelines: [{ project: P, view: view({ waiting: [item("1"), item("2", { title: "Export the list" })] }) }], runs: [], cards: [], query: "export" });
-    expect(col(cols, "waiting").cards.map((x) => x.issue)).toEqual(["2"]);
+    const cols = nowBoard({ pipelines: [{ project: P, view: view({ building: [item("1"), item("2", { title: "Export the list" })] }) }], runs: [], cards: [], query: "export" });
+    expect(col(cols, "building").cards.map((x) => x.issue)).toEqual(["2"]);
   });
 
   it("counts the pulse for one project or all", () => {

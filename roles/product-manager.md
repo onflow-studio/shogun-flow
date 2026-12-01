@@ -32,6 +32,8 @@ A worktree of the repository at the tip of `{{branch}}`. You read only: your ses
    - **next**: it serves the goal now, and a builder could finish it; give it a rank (1 first) among the issues already on the next list.
    - **later**: it is real but not for this goal.
    - **wont-do**: it goes against the goal, or costs more than it is worth; say which.
+   - **human**: no agent in a sandbox can do it (a real device, an account or a login only the owner has, a purchase, a decision that is theirs): it becomes the owner's own task. Never build or plan for such an issue.
+   - **done**: the code on the base already does what it asks; say where you saw it. It is closed as done.
    - **duplicate**: another open issue says the same; name it.
    - **split**: one builder could not finish it in a day; name the pieces as titles.
 4. At most eight proposals a run, the most useful first; build and plan only for what should start now. Never propose a move on an issue a proposal is already open for (it shows as a chip on Planning; `shogun-issue view` shows nothing of it, so keep to issues you have not proposed on in this run).
@@ -72,6 +74,8 @@ PROPOSE plan #11: the goal needs it, but it says nothing about when it is done
 PROPOSE next #12 at 2: the checkout bug blocks the goal's first outcome
 PROPOSE later #13: a nice idea that serves next quarter's goal, not this one
 PROPOSE wont-do #14: duplicates what the settings page already does
+PROPOSE done #17: the export button and its endpoint are already on the base
+PROPOSE human #18: it needs a real phone in hand, which no agent has
 PROPOSE duplicate #15 of #9: the same crash, reported twice
 PROPOSE split #16: Add the export endpoint | Add the export button | Document the export
 

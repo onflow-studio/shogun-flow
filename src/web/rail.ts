@@ -1,6 +1,6 @@
 // The rail's project selector: one project's pages at a time, the others a pick away.
 
-import { teamName, teamsOf } from "../teams.ts";
+import { hasTeams, type TeamGroup, teamName, teamsOf } from "../teams.ts";
 import { boardHref, isBoardView, type View } from "./route.ts";
 
 /** Each project's short name: the repository without its owner, unless another project shares that name. */
@@ -228,16 +228,25 @@ export function splitProjects(projects: string[], signals: ProjectSignal[], pick
   return { questions: projects.filter(asks), active: projects.filter(works), quiet: projects.filter((p) => !asks(p) && !works(p)) };
 }
 
-/** What the column counts per project on the page open, where the page has such a count. */
-export type RailCount = "tasks" | "needs" | "live";
+/**
+ * The projects column by team: the owner's teams in their order, each with its projects, the ones in no team last
+ * (named "Other" by the column). Null while no project is in a team: the column then groups by what each is doing.
+ */
+export function railTeams(projects: string[], teamOf: (project: string) => string | null): TeamGroup[] | null {
+  const groups = teamsOf(projects, teamOf);
+  return hasTeams(groups) ? groups : null;
+}
 
-/** The count the projects column carries on a view: your tasks on the Human Inbox, the cards waiting on the Inbox, the agents at work on Now; none elsewhere. */
+/** What the column counts per project on the page open, where the page has such a count. */
+export type RailCount = "tasks" | "needs" | "live" | "backlog";
+
+/** The count the projects column carries on a view: your tasks on the Human Inbox, the cards waiting on the Inbox, the issues to sort on Backlog, the agents at work on Now; none elsewhere. */
 export function railCountOf(view: View): RailCount | null {
-  return view === "tasks" ? "tasks" : view === "inbox" ? "needs" : view === "now" ? "live" : null;
+  return view === "tasks" ? "tasks" : view === "inbox" ? "needs" : view === "now" ? "live" : view === "plan" ? "backlog" : null;
 }
 
 /** How a count reads to a screen reader, after its number. */
-export const RAIL_COUNT_WORDS: Record<RailCount, string> = { tasks: "your tasks", needs: "need you", live: "agents at work" };
+export const RAIL_COUNT_WORDS: Record<RailCount, string> = { tasks: "your tasks", needs: "need you", live: "agents at work", backlog: "to sort" };
 
 /**
  * The projects column on a page that lists the owner's own work (the Human Inbox): the projects holding some of it,
