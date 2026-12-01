@@ -41,4 +41,5 @@ jobs:
       - run: for i in 1 2 3; do npx -y playwright@1.55.0 install --with-deps chromium-headless-shell && exit 0; sleep 30; done; exit 1
         env:
           DEBIAN_FRONTEND: noninteractive
-      - run: pnpm cycle --minutes "${{ inputs.minutes || '4' }}"
+      # One process with no sandbox of its own: the runner's container gives Chromium none.
+      - run: pnpm cycle --minutes "${{ inputs.minutes || '4' }}" --single-process
