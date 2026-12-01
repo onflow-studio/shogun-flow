@@ -48,7 +48,9 @@ class FakeTracker implements Tracker, CodeHost {
   deploys?: (workflow: string, base: string, since: number) => Promise<DeployRun[]>;
   /** The deploy statuses on the base branch's commits, when a test sets them. */
   deployStatuses?: (context: string, base: string, since: number) => Promise<DeployRun[]>;
-  rerunWorkflow?: (runId: number) => Promise<void>;
+  rerunWorkflow?: (runId: number, failedOnly?: boolean) => Promise<void>;
+  /** A failed deploy run's jobs, when a test sets them. */
+  deployJobs?: (runId: number) => Promise<Array<{ name: string; conclusion: string | null }>>;
   state: PrState["state"] = "open";
   mergedAt: number | null = null;
   branch = "shogun/7-add-a-health-endpoint";
@@ -5782,8 +5784,48 @@ describe("the deploys", () => {
     deploys = [];
     reran = [];
     tracker.deploys = async () => deploys;
-    tracker.rerunWorkflow = async (id: number) => void reran.push(id);
+    tracker.rerunWorkflow = async (id: number, failedOnly?: boolean) => void reran.push(failedOnly ? -id : id);
+    tracker.deployJobs = undefined;
     runs = new RunManager({ ...deps, deploySource: () => ({ kind: "workflow", name: "deploy.yml" }) });
+  });
+
+  it("says the release is live when the deploy job passed and a later job failed, and reruns only the failed jobs", async () => {
+    await merged(30 * MIN);
+    deploys = [dep(Date.now() - 20 * MIN, { conclusion: "failure" })];
+    tracker.deployJobs = async () => [
+      { name: "build", conclusion: "success" },
+      { name: "deploy", conclusion: "success" },
+      { name: "smoke", conclusion: "failure" },
+    ];
+    await runs.monitor();
+    const [card] = db.openCards();
+    expect(card!.question).toBe("#7 Add a health endpoint\nthe release of #41 is live; smoke failed after it: rerun the failed jobs, or open a ci-fixer on main?");
+    expect(card!.choices.map((c) => c.label)).toEqual(["rerun the failed jobs", "fix the base (ci-fixer)"]);
+    await runs.answer(card!.id, { option: 0 });
+    expect(reran).toEqual([-9000]);
+    expect(db.getCard(card!.id)).toMatchObject({ status: "answered", answer: "rerun the failed jobs" });
+    expect(db.events(100, "acme/widgets").find((e) => e.type === "deploy.retry")!.summary).toBe("deploy 9000: its failed jobs asked to run again");
+  });
+
+  it("retries the whole deploy when the deploy job itself failed, or its jobs cannot be read", async () => {
+    await merged(30 * MIN);
+    deploys = [dep(Date.now() - 20 * MIN, { conclusion: "failure" })];
+    tracker.deployJobs = async () => [
+      { name: "deploy", conclusion: "failure" },
+      { name: "smoke", conclusion: "skipped" },
+    ];
+    await runs.monitor();
+    const [card] = db.openCards();
+    expect(card!.choices.map((c) => c.label)).toEqual(["retry the deploy", "fix the base (ci-fixer)"]);
+    await runs.answer(card!.id, { option: 0 });
+    expect(reran).toEqual([9000]);
+    // Jobs that cannot be read leave the card as it was.
+    deploys = [deploys[0]!, dep(Date.now() - 5 * MIN, { conclusion: "failure" })];
+    tracker.deployJobs = async () => {
+      throw new Error("HTTP 503");
+    };
+    await runs.monitor();
+    expect(db.openCards()[0]!.choices[0]!.label).toBe("retry the deploy");
   });
 
   it("is not followed without a deploy workflow", async () => {

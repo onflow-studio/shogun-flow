@@ -62,7 +62,35 @@ describe("GitHub as the code host", () => {
   it("reads a pull request with its head commit", async () => {
     const { t, calls } = host({ stdout: JSON.stringify(PR) });
     expect(await t.pr(41)).toEqual({ number: 41, url: PR.url, state: "open", checks: "green", failed: [], mergedAt: null, branch: PR.headRefName, head: "1f3a9c0", headAt: Date.parse("2026-10-22T12:00:00Z"), mergeable: true, held: false, draft: false, files: ["src/health.ts"] });
-    expect(calls).toEqual([["pr", "view", "41", "--json", "number,url,state,mergedAt,statusCheckRollup,headRefName,headRefOid,mergeable,isDraft,labels,files,changedFiles,commits"]]);
+    expect(calls).toEqual([
+      ["pr", "view", "41", "--json", "number,url,state,mergedAt,statusCheckRollup,headRefName,headRefOid,mergeable,isDraft,labels,files,changedFiles,commits"],
+      ["run", "list", "--commit", "1f3a9c0", "--limit", "50", "--json", "status"],
+    ]);
+  });
+
+  it("reads a green rollup as pending while a workflow run at the head waits for a runner", async () => {
+    const reading = (runs: object[] | string, code = 0, over: object = {}) => {
+      const calls: string[][] = [];
+      const t = new GithubCodeHost("/tmp/widgets", () => "hold", async (args) => {
+        calls.push(args);
+        if (args[0] === "run") return { code, stdout: typeof runs === "string" ? runs : JSON.stringify(runs), stderr: "" };
+        return { code: 0, stdout: JSON.stringify({ ...PR, statusCheckRollup: [{ name: "screenshots", status: "COMPLETED", conclusion: "SUCCESS" }], ...over }), stderr: "" };
+      });
+      return { read: () => t.pr(41), calls };
+    };
+    expect(await reading([{ status: "completed" }, { status: "queued" }]).read()).toMatchObject({ checks: "pending" });
+    expect(await reading([{ status: "in_progress" }]).read()).toMatchObject({ checks: "pending" });
+    expect(await reading([{ status: "completed" }]).read()).toMatchObject({ checks: "green" });
+    // A run waiting on a person's approval is no runner's to pick up; a failed read keeps the rollup's word.
+    expect(await reading([{ status: "waiting" }]).read()).toMatchObject({ checks: "green" });
+    expect(await reading("", 1).read()).toMatchObject({ checks: "green" });
+    // Only a green reading asks: a red rollup, or a merged pull request, makes no second call.
+    const red = reading([{ status: "queued" }], 0, { statusCheckRollup: [{ name: "test", status: "COMPLETED", conclusion: "FAILURE" }] });
+    expect(await red.read()).toMatchObject({ checks: "red" });
+    expect(red.calls).toHaveLength(1);
+    const merged = reading([{ status: "queued" }], 0, { state: "MERGED", mergedAt: "2026-10-22T12:30:00Z" });
+    expect(await merged.read()).toMatchObject({ checks: "green" });
+    expect(merged.calls).toHaveLength(1);
   });
 
   it("reads whether a pull request is a draft, and marks it ready", async () => {
@@ -110,6 +138,18 @@ describe("GitHub as the code host", () => {
     const { t, calls } = host({});
     await t.updateBranch(41, "1f3a9c0");
     expect(calls).toEqual([["api", "--method", "PUT", "repos/{owner}/{repo}/pulls/41/update-branch", "-f", "expected_head_sha=1f3a9c0"]]);
+  });
+
+  it("reads a deploy run's jobs and reruns all of it or only its failed jobs", async () => {
+    const { t, calls } = host({ stdout: JSON.stringify([{ name: "deploy", conclusion: "SUCCESS" }, { name: "smoke", conclusion: "failure" }, { name: "notify", conclusion: null }]) });
+    expect(await t.deployJobs(9000)).toEqual([{ name: "deploy", conclusion: "success" }, { name: "smoke", conclusion: "failure" }, { name: "notify", conclusion: null }]);
+    await t.rerunWorkflow(9000);
+    await t.rerunWorkflow(9000, true);
+    expect(calls).toEqual([
+      ["run", "view", "9000", "--json", "jobs", "--jq", "[.jobs[] | {name, conclusion}]"],
+      ["run", "rerun", "9000"],
+      ["run", "rerun", "9000", "--failed"],
+    ]);
   });
 
   it("names a pull request's failing checks, each once", async () => {

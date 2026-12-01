@@ -66,6 +66,12 @@ export interface DeployRun {
   url: string;
 }
 
+/** One job of a workflow run: its name and, once it completed, its conclusion in lower case. */
+export interface DeployJob {
+  name: string;
+  conclusion: string | null;
+}
+
 export interface BaseChecks {
   /** The commit at the tip of the base branch. */
   head: string;
@@ -190,8 +196,10 @@ export interface CodeHost {
   deploys?(workflow: string, base: string, since: number): Promise<DeployRun[]>;
   /** The base branch's commits since `since` that carry the commit status `context`, one deploy each (`codeHost.deployStatus`); newest first. */
   deployStatuses?(context: string, base: string, since: number): Promise<DeployRun[]>;
-  /** Starts a workflow run again (a failed deploy); throws with the reason when the code host refuses. */
-  rerunWorkflow?(runId: number): Promise<void>;
+  /** The jobs of a workflow run (a failed deploy), each with its conclusion. */
+  deployJobs?(runId: number): Promise<DeployJob[]>;
+  /** Starts a workflow run again (a failed deploy), or only its failed jobs; throws with the reason when the code host refuses. */
+  rerunWorkflow?(runId: number, failedOnly?: boolean): Promise<void>;
 }
 
 /** Where a run happens. */

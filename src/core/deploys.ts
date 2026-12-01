@@ -3,7 +3,7 @@
 // live once such a run finished green, deploying while one runs, and its deploy failed when the
 // latest run after it ended red and none since went green. What the daemon already told is kept
 // per run id, so each change is one event.
-import type { DeployRun } from "./types.ts";
+import type { DeployJob, DeployRun } from "./types.ts";
 
 /** How far back the deploys are read: a merge older than this with no deploy is not waited for. */
 export const DEPLOY_WINDOW_MS = 7 * 86_400_000;
@@ -84,6 +84,21 @@ export function deployChanges(runs: DeployRun[], merges: Merge[], known: Record<
     changes.push({ run: r, word, carries });
   }
   return { changes, known: next };
+}
+
+/** Whether a job's name says it deploys: `deploy`, `release` or `publish` in it. */
+export const isDeployJob = (name: string) => /deploy|release|publish/i.test(name);
+
+/**
+ * The jobs that failed in a red deploy run whose deploy job itself passed, so the release is live and
+ * only another job (a smoke check after it) failed; null when a deploy job did not pass, no job is
+ * named as one, or nothing failed. A job counts as the deploy by its name (`isDeployJob`).
+ */
+export function failedAfterDeploy(jobs: DeployJob[]): string[] | null {
+  const deploy = jobs.filter((j) => isDeployJob(j.name));
+  if (!deploy.length || deploy.some((j) => j.conclusion !== "success")) return null;
+  const failed = jobs.filter((j) => j.conclusion !== null && !["success", "skipped", "neutral"].includes(j.conclusion));
+  return failed.length ? failed.map((j) => j.name) : null;
 }
 
 /** The median of merge to live over the shipped merges that went live; null without any. */
