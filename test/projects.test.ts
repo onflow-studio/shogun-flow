@@ -109,7 +109,7 @@ describe("issue identifiers in the database", () => {
     db.insertRun({ ...run("aaaa0002", "acme/widgets", 0), issue: "WID-12" });
     expect(db.getRun("aaaa0001")!.issue).toBe("7");
     expect(db.liveRuns().map((r) => r.issue)).toEqual(["7", "WID-12"]);
-  });
+  }, 20_000); // a real file and every migration: slow on a CI runner's container disk
 });
 
 describe("moving a repository's database", () => {

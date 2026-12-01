@@ -11,7 +11,7 @@ concurrency:
 
 jobs:
   check:
-    runs-on: onflow
+    runs-on: [self-hosted, onflow-linux]
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
@@ -29,7 +29,7 @@ jobs:
 
   # The package as npm would publish it: only the intended files, nothing published.
   pack:
-    runs-on: onflow
+    runs-on: [self-hosted, onflow-linux]
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
@@ -59,12 +59,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # On the org's own runner (this Mac): GitHub-hosted minutes are billed, and a run that
-        # waits on them blocks every pull request. The clean install on Linux (a fresh container
-        # per job, on a ci-flow runner) runs on release tags, in release.yml.
+        # On a ci-flow runner: a fresh container per job, so nothing of the owner's, and no
+        # GitHub-hosted minutes. The clean install on macOS runs on release tags, in release.yml.
         include:
-          - os: macos
-            runner: onflow
+          - os: ubuntu
+            runner: [self-hosted, onflow-linux]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 10
     steps:
