@@ -1442,6 +1442,8 @@ export class RunManager {
     db.updateRun(run.id, { last_event_at: Date.now() });
     // The session has its prompt (or is already past it): the owner's words held while it started go in now.
     if (s.kind !== "started") await this.typeHeldReplies(run.id);
+    // A reviewer's verdict is its hand-over: a question or another turn after it is no card, and its session ends.
+    if (this.verdictIn(run) && (s.kind === "ask" || s.kind === "permission" || s.kind === "turn-end")) return this.endReading(run);
     switch (s.kind) {
       case "started":
         db.updateRun(run.id, { session_id: s.sessionId });
@@ -2529,7 +2531,22 @@ export class RunManager {
     const reviewed = heads.size === 1 ? [...heads][0]! : null;
     this.d.db.updateRun(run.id, { head: reviewed });
     run.head = reviewed;
-    return this.land(run, state);
+    await this.land(run, state);
+    if (this.d.db.getRun(run.id)?.status === "checking") await this.endReading(run);
+  }
+
+  /**
+   * A reviewer whose verdict is in and that waits in the merge line: its session ends, so nothing it
+   * asks or does afterwards opens a card or holds its pull request; the run keeps its place in the line.
+   */
+  private async endReading(run: Run): Promise<void> {
+    await this.d.sessions.kill(run.session).catch(() => undefined);
+    if (!this.d.db.latestEvent(run.id, ["review.end"])) this.event(run, "shogun", "review.end", `${run.role} gave its verdict: its session ends, and the run keeps pull request #${run.pr}'s place in the merge line`);
+  }
+
+  /** An after-build run waiting in the merge line has given its verdict: what its session still says is not heard. */
+  private verdictIn(run: Run): boolean {
+    return run.status === "checking" && this.placeOfRun(run) === "after-build";
   }
 
   // ---- the merge line ----
@@ -2545,6 +2562,23 @@ export class RunManager {
       .liveRuns(this.d.project)
       .filter((r) => r.status === "checking" && this.placeOfRun(r) === "after-build")
       .sort((a, b) => Number(this.holdsLane(b.pr)) - Number(this.holdsLane(a.pr)) || a.started_at - b.started_at);
+  }
+
+  /**
+   * The monitor's pass over the merge line: the head lands; while it only waits for its checks, the
+   * first one behind it that is green and up to date merges ahead of it, one a pass.
+   */
+  private async landLine(): Promise<void> {
+    const line = this.mergeLine();
+    if (!line.length) return;
+    await this.land(line[0]!);
+    for (const r of line.slice(1)) {
+      const run = this.d.db.getRun(r.id);
+      if (!run || run.status !== "checking") continue;
+      if (!this.mayPass(this.mergeLine(), run)) return;
+      await this.land(run);
+      if (!LIVE.includes(this.d.db.getRun(run.id)?.status ?? "done")) return;
+    }
   }
 
   /** Waits in the merge line, saying why each time it changes. */
@@ -2566,7 +2600,10 @@ export class RunManager {
     const base = this.d.baseBranch;
     const item = (r: Run, place: number | null, state: LineState): LineItem => ({ place, issue: r.issue, title: r.title, url: r.url, run: r.id, role: r.role, pr: r.pr!, state, text: "" });
     const updated = new Set<number>();
-    const line = this.mergeLine().map((r, i) => {
+    const runs = this.mergeLine();
+    // Behind a head that only waits for its checks, a green one up to date merges first.
+    const passing = new Set(runs.filter((r) => this.mayPass(runs, r)).map((r) => r.pr!));
+    const line = runs.map((r, i) => {
       if (this.landing === r.pr) return item(r, i + 1, "merging");
       const last = this.d.db.latestEvent(r.id, ["merge.wait", "merge.update", "merge.updated"]);
       const state: LineState = last?.type === "merge.update" || (last?.type === "merge.wait" && last.summary.includes(WAITS.updating)) ? "updating" : last?.type === "merge.wait" && (last.summary.endsWith(WAITS.checks) || last.summary.endsWith(WAITS.started)) ? "checks" : "waiting";
@@ -2612,8 +2649,8 @@ export class RunManager {
       merging: () => "merging",
       updating: () => `updating to ${base}`,
       checks: (x) => (updated.has(x.pr) ? `updating to ${base} · checks running` : "waiting for checks"),
-      next: () => "next",
-      waiting: (x) => `in line behind #${line[x.place! - 2]!.pr}`,
+      next: (x) => (passing.has(x.pr) ? `next if green and up to date, while #${line[0]!.pr}'s checks run` : "next"),
+      waiting: (x) => (passing.has(x.pr) ? `merges if green and up to date, while #${line[0]!.pr}'s checks run` : `in line behind #${line[x.place! - 2]!.pr}`),
       conflict: () => `conflict: the ci-fixer is at work`,
       red: () => `red once updated to ${base}: the ci-fixer is at work`,
       reread: () => REREAD,
@@ -2630,13 +2667,18 @@ export class RunManager {
    */
   private async land(run: Run, state?: PrState | null): Promise<void> {
     const pr = run.pr!;
-    const ahead = this.mergeLine()[0];
+    const line = this.mergeLine();
+    const ahead = line[0];
     if (this.landing !== null && this.landing !== pr) return this.queue(run, `pull request #${this.landing} merges first`);
-    if (ahead && ahead.id !== run.id) return this.queue(run, `pull request #${ahead.pr} merges first`);
+    const passing = ahead != null && ahead.id !== run.id;
+    if (passing && !this.mayPass(line, run)) return this.queue(run, `pull request #${ahead.pr} merges first`);
     if (this.landing === pr) return;
     this.landing = pr;
     try {
-      await this.landNow(run, state === undefined ? await this.d.codeHost.pr(pr).catch(() => null) : state);
+      const now = state === undefined ? await this.d.codeHost.pr(pr).catch(() => null) : state;
+      // Ahead of one that only waits for its checks, it merges only as it is: green, up to date, no update or fix of its own.
+      if (passing && !(await this.readyAsIs(run, now))) return this.queue(run, `pull request #${ahead.pr} merges first`);
+      await this.landNow(run, now);
     } finally {
       this.landing = null;
       this.d.changed();
@@ -2644,6 +2686,31 @@ export class RunManager {
     // Merged or gone to someone: the next in line goes on, so several reviewed together merge one by one.
     const next = this.mergeLine()[0];
     if (next && next.id !== run.id && !LIVE.includes(this.d.db.getRun(run.id)?.status ?? "done")) return this.land(next);
+  }
+
+  /**
+   * Whether a pull request may merge ahead of the head of the line: only while the head waits for
+   * its checks after an update, and never past a pull request holding a lane, which stays first.
+   */
+  private mayPass(line: Run[], run: Run): boolean {
+    const head = line[0];
+    if (!head || head.id === run.id || !this.waitsForChecks(head)) return false;
+    const at = line.findIndex((r) => r.id === run.id);
+    return !(at < 0 ? line : line.slice(0, at)).some((r) => this.holdsLane(r.pr)) && !this.holdsLane(run.pr);
+  }
+
+  /** The head of the line only waits for its checks to run on its update: it keeps its place, and is updated again if one merges meanwhile. */
+  private waitsForChecks(run: Run): boolean {
+    if (run.status !== "checking" || this.landing === run.pr || !this.updatedInLine(run)) return false;
+    const last = this.d.db.latestEvent(run.id, ["merge.wait", "merge.update", "merge.updated"]);
+    return last?.type === "merge.wait" && (last.summary.endsWith(WAITS.checks) || last.summary.endsWith(WAITS.started));
+  }
+
+  /** A pull request that merges as it is now: open, green on the head the review read, no conflict, up to date with its base. */
+  private async readyAsIs(run: Run, state: PrState | null): Promise<boolean> {
+    if (!state || state.state !== "open" || state.mergeable === false || state.checks !== "green" || state.head !== run.head) return false;
+    if (this.d.db.latestEvent(run.id, ["merge.update", "merge.updated"])?.type === "merge.update") return false;
+    return (await this.d.codeHost.behind(run.pr!, state.head).catch(() => null)) === false;
   }
 
   private async landNow(run: Run, state: PrState | null): Promise<void> {
@@ -4743,6 +4810,13 @@ export class RunManager {
       }
       // A reviewer waiting in the merge line has finished its turn: the line looks after it below.
       if (run.status === "checking" && this.placeOfRun(run) === "after-build") continue;
+      // One that left the line on a question asked after its verdict (a session older than `endReading`) goes back to its place in it.
+      if ((run.status === "waiting" || run.status === "idle") && this.placeOfRun(run) === "after-build" && this.d.db.latestEvent(run.id, ["merge.wait"])) {
+        this.closeCards(run, ["idle", "ask", "permission", "screen"], "dismissed", "its verdict is in: the run is back in the merge line");
+        this.setStatus(run, "checking");
+        await this.endReading(run);
+        continue;
+      }
       const onList = sessions.get(run.session);
       // The list is the pass's first read, seconds old by now: a session started or restarted since (a launch, a resume) is not on it, so tmux is asked again before it is judged gone or dead.
       const session = !onList || onList.dead ? (await this.d.sessions.list()).get(run.session) : onList;
@@ -4852,8 +4926,7 @@ export class RunManager {
       await this.autoAcceptProposals(now);
       await this.takeRecommended(now);
     }
-    const inLine = this.mergeLine()[0];
-    if (inLine) await this.land(inLine);
+    await this.landLine();
     await this.afterMerge(now);
     await this.scheduled(now);
   }
@@ -5244,6 +5317,11 @@ export class RunManager {
       if (run.status === "waiting") {
         skipped++;
         this.event(run, by, "owner.note.skipped", `not typed into the session: it waits on a prompt`);
+        continue;
+      }
+      if (this.verdictIn(run)) {
+        skipped++;
+        this.event(run, by, "owner.note.skipped", `not typed into the session: its verdict is in and it waits in the merge line`);
         continue;
       }
       try {
