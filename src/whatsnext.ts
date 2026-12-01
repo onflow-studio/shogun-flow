@@ -55,7 +55,7 @@ export interface LinedUpIssue {
 export type NowStage = "planning" | "building" | "reviewing" | "checks" | "fixing" | "line";
 
 export const NOW_WORDS: Record<NowStage, string> = {
-  planning: "planning",
+  planning: "writing up",
   building: "building",
   reviewing: "reviewing",
   checks: "waiting on checks",

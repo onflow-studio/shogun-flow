@@ -61,7 +61,7 @@ function setup() {
   const paths = repoPaths(repo);
   const roles = () => loadRoles(BUILT_IN_ROLES, paths.roles);
   const marked: string[] = [];
-  const tracker = { kind: "github", setup: async () => [], open: async () => ISSUES, next: async () => [ISSUES[2]!], ready: async () => [], issue: async (id: string) => ISSUES.find((i) => i.id === id) ?? null, mark: async (id: string, as: string) => void marked.push(`${id} ${as}`) } as unknown as Tracker;
+  const tracker = { kind: "github", setup: async () => [], open: async () => ISSUES, next: async () => [ISSUES[2]!], ready: async () => [], issue: async (id: string) => ISSUES.find((i) => i.id === id) ?? null, mark: async (id: string, as: string) => void marked.push(`${id} ${as}`), complete: async (id: string) => void marked.push(`${id} done`), label: async (id: string, label: string) => void marked.push(`${id} label ${label}`) } as unknown as Tracker;
   const key = (id: number) => `${P}:hr.proposal:${id}`;
   const proposalOf = (card: Pick<Card, "id">) => {
     const raw = db.setting(key(card.id));
@@ -260,6 +260,17 @@ describe("the goal the product manager suggests", () => {
   });
 });
 
+describe("sorting the backlog", () => {
+  it("closes an issue the owner says is done already, and makes one their own task, each with its event", async () => {
+    const { post, p, marked, db } = setup();
+    expect((await post(`${p}/plan/decide`, { issue: "13", move: "done" })).status).toBe(200);
+    expect((await post(`${p}/plan/decide`, { issue: "11", move: "human" })).status).toBe(200);
+    expect(marked).toEqual(["13 done", "11 label human task"]);
+    expect(db.events(10, P).map((e) => `${e.actor} ${e.type}: ${e.summary}`)).toEqual(expect.arrayContaining(["owner issues.done: closed #13 as done: the owner says the work is already there", "owner issues.task: #11 is yours: taken as your own task"]));
+    expect((await post(`${p}/plan/decide`, { issue: "13", move: "merge" })).status).toBe(400);
+  });
+});
+
 describe("the suggestions", () => {
   it("stay out of the inbox and its counts, while HR's own proposals stay in", async () => {
     const { db, get, project } = setup();
@@ -353,7 +364,7 @@ describe("the brief and the view (pure)", () => {
       ["33", NEXT_FREE],
     ]);
     // Without a pipeline the words come from the runs themselves, and a run's card holds it on the owner.
-    expect(nowView(null, [run("40", { role: "planner" }), run("41", { status: "checking", pr: 9 }), run("42", { role: "ci-fixer", pr: 9 }), run("43", { role: "reviewer", pr: 9 })]).map((x) => x.word)).toEqual(["planning", "waiting on checks", "fixing checks", "reviewing"]);
+    expect(nowView(null, [run("40", { role: "planner" }), run("41", { status: "checking", pr: 9 }), run("42", { role: "ci-fixer", pr: 9 }), run("43", { role: "reviewer", pr: 9 })]).map((x) => x.word)).toEqual(["writing up", "waiting on checks", "fixing checks", "reviewing"]);
     const asked = pipelineView({ config, mode: "live", plan: null, live: [live[0]!], cards: [{ id: 1, project: P, run_id: live[0]!.id, kind: "ask", question: "which port?", status: "open", run: live[0]! } as unknown as Card & { run: Run }], handed: [], merged: [], now: NOW });
     expect(nowView(asked, [live[0]!])[0]!.held).toBe("waits for you: which port?");
     // Without a pipeline or a plan, the audit's blockers; a parked issue says its park; an issue the plan does not know with no free place waits for one.

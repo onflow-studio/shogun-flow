@@ -321,6 +321,30 @@ describe("the HR chat", () => {
     await post(`/api/hooks/${first}/Stop`, { last_assistant_message: "late" });
   });
 
+  it("clears the conversation: the session let go, the lines forgotten, and the next message starts a session told nothing of it", async () => {
+    const { post, get, p, sessions, hrId, paths, db } = setup();
+    await post(`${p}/hr`, { text: "add a security reviewer" });
+    const first = hrId();
+    await post(`/api/hooks/${first}/Stop`, { last_assistant_message: "Done." });
+    const cleared = await (await post(`${p}/hr/clear`)).json();
+    expect(cleared.messages).toEqual([]);
+    expect(sessions.alive.size).toBe(0);
+    expect(db.activity([P]).events.map((e) => `${e.type}: ${e.summary}`)).toContain("hr.cleared: cleared the conversation with HR");
+    await post(`${p}/hr`, { text: "now run it on codex" });
+    expect(hrId()).not.toBe(first);
+    const prompt = readFileSync(join(paths.data, "hr", hrId(), "prompt.txt"), "utf8");
+    expect(prompt).toContain("now run it on codex");
+    expect(prompt).not.toContain("add a security reviewer");
+    expect((await (await get(`${p}/hr`)).json()).messages.map((m: { text: string }) => m.text)).toEqual(["now run it on codex"]);
+    // Clearing an empty conversation writes nothing more.
+    const before = db.activity([P]).events.length;
+    await post(`${p}/hr/end`);
+    await post(`${p}/hr/clear`);
+    await post(`${p}/hr/clear`);
+    expect(db.activity([P]).events.filter((e) => e.type === "hr.cleared")).toHaveLength(2);
+    expect(before).toBeGreaterThan(0);
+  });
+
   it("ends a session idle for an hour on its own; the conversation stays and a new message starts again", async () => {
     const { post, get, p, sessions, hrId, db, project } = setup();
     await post(`${p}/hr`, { text: "add a security reviewer" });

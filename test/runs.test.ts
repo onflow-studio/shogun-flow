@@ -2528,6 +2528,19 @@ describe("a planner", () => {
       expect(db.hrMessages("acme/widgets", 200, undefined, "pm").at(-1)).toMatchObject({ who: "change", text: "Accepted: queue #8 to plan." });
     });
 
+    it("closes an issue the product manager says is done already, and makes one no agent can do the owner's own task", async () => {
+      const did: string[] = [];
+      Object.assign(tracker, { complete: async (id: string) => void did.push(`complete ${id}`), label: async (id: string, label: string) => void did.push(`label ${id} ${label}`) });
+      await runs.propose("PROPOSE done #8: the base already answers the version\nPROPOSE human #9: it needs a real phone in hand", null);
+      const cards = db.suggestionCards("acme/widgets");
+      expect(cards).toHaveLength(2);
+      for (const c of cards) await runs.acceptProposal(c.id);
+      expect(did.sort()).toEqual(["complete 8", "label 9 human task"]);
+      expect(db.activity(["acme/widgets"]).events.map((e) => `${e.type}: ${e.summary}`)).toEqual(expect.arrayContaining(["issues.done: closed #8 as done: the product manager's proposal", "issues.task: #9 is yours: the product manager's proposal"]));
+      // Neither is harmless: closing an issue and handing one to the owner wait for the click.
+      expect(db.hrMessages("acme/widgets", 200, undefined, "pm").map((m) => m.text)).toEqual(expect.arrayContaining(["Accepted: close #8 as done.", "Accepted: make #9 your own task."]));
+    });
+
     it("files a new-issue proposal and tells the owner in the chat, naming the issue it created", async () => {
       tracker.create = async (title, body) => ({ id: "99", title, body, url: "https://github.com/acme/widgets/issues/99", labels: [] });
       await runs.propose("PROPOSE file and build: Restart the station\nLet a station start over from the beginning.\nDone when: one click restarts it.\nEND PROPOSE", null);
