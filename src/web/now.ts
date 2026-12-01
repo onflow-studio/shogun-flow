@@ -1,19 +1,29 @@
-// Now (SPEC "Now"), pure: the board of issues in five columns from each project's pipeline, the overview's live runs
-// and open cards. `NowView.tsx` draws it; `IssuePanel.tsx` reads one issue's state with the same rules.
+// Now (SPEC "Now"), pure: the board of issues an agent has in hand, in four columns from each project's pipeline, the
+// overview's live runs and open cards. What is queued and waits for an agent is Next's (`queuedOnly`). `NowView.tsx` draws it; `IssuePanel.tsx` reads one issue's state with the same rules.
 
 import type { StageKey } from "../pipeline.ts";
 import type { BoardCard, PipelineItem, PipelineView, Run } from "./api.ts";
 import { issueRef } from "./api.ts";
 
-/** The columns, in their order: the pipeline's stages but merged and live. */
+/** An issue's steps on its way, in their order: the pipeline's stages but merged and live. The issue panel's track. */
 export type ColumnKey = Exclude<StageKey, "merged" | "live">;
-export const COLUMNS: Array<{ key: ColumnKey; name: string }> = [
-  { key: "planning", name: "Planning" },
-  { key: "waiting", name: "Ready" },
+export const TRACK: Array<{ key: ColumnKey; name: string }> = [
+  { key: "planning", name: "Writing up" },
+  { key: "waiting", name: "Queued" },
   { key: "building", name: "Building" },
   { key: "reviewing", name: "Review" },
   { key: "ready", name: "To merge" },
 ];
+/** Now's columns: the steps an agent works in. Queued is Next's list, not a column here. */
+export const COLUMNS = TRACK.filter((c) => c.key !== "waiting");
+
+/**
+ * Whether an issue on a stage only waits for an agent, so it is Next's and not Now's: one queued to build, or
+ * queued to be written up with no planner on it yet (no run).
+ */
+export function queuedOnly(stage: StageKey, item: Pick<PipelineItem, "run">): boolean {
+  return stage === "waiting" || (stage === "planning" && !item.run);
+}
 
 /** A column shows this many cards, then `N more`. */
 export const SHOW = 6;
@@ -72,7 +82,7 @@ export interface NowColumn {
   cards: NowCard[];
 }
 
-/** A hold that only means the issue waits for a place: said once on Ready's header, never on a card. */
+/** A hold that only means the issue waits for a place: said once on Queued's header, never on a row. */
 export function placeOnly(held: string | null): boolean {
   return !!held && /^the (machine's )?cap of \d+ is reached$/.test(held);
 }
@@ -135,7 +145,7 @@ export interface BoardInput {
   query?: string;
 }
 
-/** The five columns: parents and the owner's own tasks left out, each column's cards best first, a parent's parts kept together. */
+/** The four columns: what only waits for an agent, parents and the owner's own tasks left out, each column's cards best first, a parent's parts kept together. */
 export function nowBoard({ pipelines, runs, cards, query = "" }: BoardInput): NowColumn[] {
   const parents = new Map<string, ParentOf>();
   for (const { project, view } of pipelines)
@@ -146,7 +156,7 @@ export function nowBoard({ pipelines, runs, cards, query = "" }: BoardInput): No
     for (const { project, view } of pipelines) {
       const stage = view.stages.find((s) => s.key === key);
       for (const item of stage?.items ?? []) {
-        if (item.waitsOn?.sub || humanTask(item)) continue;
+        if (queuedOnly(key, item) || item.waitsOn?.sub || humanTask(item)) continue;
         const state = stateOf(project, item, key, runs, cards);
         const card: NowCard = { project, issue: item.issue, title: item.title, stage: key, item, state, parent: parents.get(`${project}|${item.issue}`) ?? null, rank: state.card ? 0 : state.live ? 1 : 2 };
         if (matches(card, query)) all.push(card);
@@ -193,14 +203,14 @@ export function pulseOf(project: string | null, runs: Run[], cards: BoardCard[],
   };
 }
 
-/** Ready's header note: how many start at a time; the project's cap, or the machine's across every project. */
+/** Queued's header note: how many start at a time; the project's cap, or the machine's across every project. */
 export function capNote(cap: number | null | undefined): string | null {
   return cap && cap > 0 ? `${cap} at a time` : null;
 }
 
 /** The issue's place on the five-step track: the stage's index, or -1 when it is on none (merged, stopped, backlog). */
 export function trackAt(stage: string | null | undefined): number {
-  return COLUMNS.findIndex((c) => c.key === stage);
+  return TRACK.findIndex((c) => c.key === stage);
 }
 
 /** The labels the panel shows: the tracker's, without shogun-flow's own (`shogun:*`, the ready and next lists, tiers). */

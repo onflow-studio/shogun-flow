@@ -191,7 +191,7 @@ export function IssueRef({ project, issue, pr = false, label, className = "" }: 
 // ---- the card ----
 
 /** Each stage's name on the card, as the board's columns say it. */
-export const STAGE_WORDS: Record<StageKey | "stopped", string> = { planning: "Planning", waiting: "Ready", building: "Building", reviewing: "Review", ready: "To merge", merged: "Merged", live: "Live", stopped: "Stopped" };
+export const STAGE_WORDS: Record<StageKey | "stopped", string> = { planning: "Writing up", waiting: "Queued", building: "Building", reviewing: "Review", ready: "To merge", merged: "Merged", live: "Live", stopped: "Stopped" };
 
 /** Runs at work, so the card says which agent is on an issue. */
 let liveRuns: Run[] = [];

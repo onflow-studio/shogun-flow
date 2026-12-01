@@ -399,7 +399,7 @@ function NoProject({ project, projects, many }: { project: string; projects: str
 }
 
 /** Each view's name in the breadcrumb: a place, in sentence case, as in the rail. */
-const VIEW_NAMES: Record<View, string> = { now: "Now", jarvis: "Jarvis", overview: "Home", status: "Status", timeline: "Timeline", plan: "Plan", next: "Next", inbox: "Inbox", tasks: "Human Inbox", planning: "Planning", development: "Development", merge: "Merge", done: "Done", history: "History", activity: "Activity", team: "Team", settings: "Settings", setup: "Setup", add: "Repository", machine: "Machine" };
+const VIEW_NAMES: Record<View, string> = { now: "Now", jarvis: "Jarvis", overview: "Home", status: "Status", timeline: "Timeline", plan: "Backlog", next: "Next", inbox: "Inbox", tasks: "Human Inbox", planning: "Planning", development: "Development", merge: "Merge", done: "Done", history: "History", activity: "Activity", team: "Team", settings: "Settings", setup: "Setup", add: "Repository", machine: "Machine" };
 /** Adding a repository comes before its setup. */
 const ADD_CRUMBS = [{ label: "Setup" }, { label: "Repository" }];
 

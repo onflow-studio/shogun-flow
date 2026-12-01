@@ -47,6 +47,9 @@ describe("the product manager's proposals", () => {
     expect(line("PROPOSE next #10: x")).toBe("line it up next");
     expect(line("PROPOSE later #10: x")).toBe("later");
     expect(line("PROPOSE wont-do #10: x")).toBe("won't do");
+    expect(line("PROPOSE done #10: x")).toBe("already done: close it");
+    expect(line("PROPOSE human #10: x")).toBe("yours to do, not an agent's");
+    expect(parseProposals("PROPOSE done #10: x\nPROPOSE human ENG-4: y").map((p) => [p.move, p.issue, p.what])).toEqual([["done", "10", "close #10 as done"], ["human", "ENG-4", "make ENG-4 your own task"]]);
     expect(line("PROPOSE duplicate #10 of #9: x")).toBe("duplicate of #9");
     expect(line("PROPOSE split #10: A | B | C")).toBe("split into 3");
     // Neither starts on its own: they wait for the click.

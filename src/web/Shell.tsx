@@ -7,10 +7,12 @@
 
 import type { CSSProperties, ReactNode } from "react";
 import type { Overview, State } from "./api.ts";
+import { useBacklogCounts } from "./backlog-counts.ts";
 import { projectHue, shortProject } from "./cards.tsx";
-import { pickTarget, type ProjectSignal, projectDot, setupHref, splitProjects, splitByCount, railCountOf, RAIL_COUNT_WORDS } from "./rail.ts";
+import { pickTarget, type ProjectSignal, projectDot, setupHref, splitProjects, splitByCount, railCountOf, railTeams, RAIL_COUNT_WORDS } from "./rail.ts";
 import { PanelEdge, usePanelWidth } from "./ui.tsx";
 import { boardHref, type BoardView, type View } from "./route.ts";
+
 
 /** The search box's state: the query typed, how to change it, and the project it searches (null for all). */
 export interface SearchProps {
@@ -89,7 +91,7 @@ function PlaceIcon({ place }: { place: BoardView | "setup" }) {
 const PLACES: Array<{ view: BoardView; label: string }> = [
   { view: "inbox", label: "Inbox" },
   { view: "tasks", label: "Human Inbox" },
-  { view: "plan", label: "Plan" },
+  { view: "plan", label: "Backlog" },
   { view: "next", label: "Next" },
   { view: "now", label: "Now" },
   { view: "done", label: "Done" },
@@ -138,12 +140,17 @@ export function Nav({ view, id, project, projects, overview, folded, onFold, foo
   const { questions, active, quiet } = splitProjects(projects, signals, project);
   // The column answers the page open: each project's share of what the page lists, and on the Human Inbox its groups too.
   const counting = railCountOf(view);
+  const backlog = useBacklogCounts(projects, counting === "backlog");
   const countOf = (p: string) => {
+    if (counting === "backlog") return backlog[p] ?? 0;
     if (counting === "tasks") return everyCard.filter((c) => c.project === p && c.kind === "task").length;
     const signal = signals.find((s) => s.project === p);
     return counting === "needs" ? (signal?.needs ?? 0) : counting === "live" ? (signal?.live ?? 0) : 0;
   };
   const byTasks = counting === "tasks" ? splitByCount(projects, countOf) : null;
+  // With teams the column is grouped by them, in the owner's order; a project with nothing on the page open is muted.
+  const byTeam = railTeams(projects, (p) => overview?.projects.find((r) => r.project === p)?.team ?? null);
+  const muted = (p: string) => (byTasks ? byTasks.none.includes(p) : counting === "backlog" ? countOf(p) === 0 : quiet.includes(p));
   const started = (p: string) => overview?.projects.find((r) => r.project === p)?.started ?? true;
   const row = (p: string | null) => {
     const n = p && counting ? countOf(p) : 0;
@@ -151,7 +158,7 @@ export function Nav({ view, id, project, projects, overview, folded, onFold, foo
     // A count that says what the dot would say stands in for it.
     const dot = n > 0 && said === counting ? null : said;
     return (
-      <li key={p ?? "all"}>
+      <li key={p ?? "all"} className={p && byTeam && muted(p) ? "nav-none" : undefined}>
         <a href={pickTarget(p, view, id, p ? started(p) : true)} className="nav-project" data-project={p ?? ""} aria-current={p === project ? "true" : undefined} title={p ?? "every project"}>
           {p && <span className="sq" aria-hidden="true" style={{ background: projectHue(p) }} />}
           <span className="name">{p ? shortProject(p) : "All projects"}</span>
@@ -196,7 +203,14 @@ export function Nav({ view, id, project, projects, overview, folded, onFold, foo
       </div>
       <div className="nav-projects">
         <ul>{row(null)}</ul>
-        {byTasks ? (
+        {byTeam ? (
+          byTeam.map((g) => (
+            <div key={g.name ?? ""} data-team={g.name ?? ""}>
+              <div className="section-label nav-group">{g.name ?? "Other"}</div>
+              <ul>{g.projects.map(row)}</ul>
+            </div>
+          ))
+        ) : byTasks ? (
           <>
             {byTasks.holds.length > 0 && (
               <>

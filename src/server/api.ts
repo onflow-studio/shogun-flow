@@ -19,6 +19,7 @@ import { parseWait } from "../core/park.ts";
 import { BY_HAND, GRANT, namesText, SKIP_SECRET } from "../core/grants.ts";
 import { allowable, allowLabel, closedHost, hostOfChoice } from "../core/hosts.ts";
 import { BODY_MAX, type IssueProposal, TITLE_MAX } from "../core/proposals.ts";
+import { HUMAN_TASK } from "../core/tasks.ts";
 import { exec } from "../adapters/exec.ts";
 import type { LinearTracker } from "../adapters/linear.ts";
 import { Phone, phoneConfig, phoneSetUp } from "../adapters/ntfy.ts";
@@ -2146,6 +2147,12 @@ export function makeApi(d: ApiDeps): Hono {
       await of(p).end();
       return c.json(await of(p).view());
     });
+    /** Forgets the conversation: the session let go, its lines deleted, an event; the next message starts fresh. */
+    app.post(`/api/p/:project/${path}/clear`, async (c) => {
+      const p = served(c);
+      await of(p).clear();
+      return c.json(await of(p).view());
+    });
   }
 
   // ---- What's next: the goal, the product manager's suggestions, what is lined up ----
@@ -2220,19 +2227,27 @@ export function makeApi(d: ApiDeps): Hono {
   };
   app.get("/api/p/:project/plan", async (c) => c.json(planView(await planFor(served(c)))));
 
-  /** The owner decides one unqueued issue: queue it to build (ready), to plan first, or set it aside (later). The move through the tracker, an `issues.mark` event, the next pass at once. */
-  const PLAN_NOTE: Record<"build" | "plan" | "later", string> = {
+  /** The owner decides one unqueued issue: queue it to build (ready), to plan first, set it aside (later), close it as done already (`Tracker.complete`, an `issues.done` event), or take it as their own task (`Tracker.label` with `HUMAN_TASK`, an `issues.task` event: no agent takes it, and it is a task card in the Human Inbox). The move through the tracker, an `issues.mark` event, the next pass at once. */
+  const PLAN_NOTE: Record<"build" | "plan" | "later" | "done" | "human", string> = {
+    human: "The owner took this issue as their own task from the Backlog page: no agent takes it.",
+    done: "The owner closed this issue as done from the Backlog page: the work is already there.",
     build: "The owner queued this issue to build from the Plan view.",
     plan: "The owner queued this issue to plan from the Plan view: a planner writes it up first.",
     later: "The owner set this issue aside from the Plan view.",
   };
   app.post("/api/p/:project/plan/decide", async (c) => {
     const p = served(c);
-    const { issue, move } = z.object({ issue: z.string().regex(ISSUE_ID, "an issue id is a number or a key like ENG-123"), move: z.enum(["build", "plan", "later"]) }).parse(await c.req.json());
-    await p.tracker.mark(issue, move === "build" ? "ready" : move, PLAN_NOTE[move]);
+    const { issue, move } = z.object({ issue: z.string().regex(ISSUE_ID, "an issue id is a number or a key like ENG-123"), move: z.enum(["build", "plan", "later", "done", "human"]) }).parse(await c.req.json());
+    if (move === "human") {
+      if (!p.tracker.label) throw new Error(`the ${p.tracker.kind} tracker cannot label an issue from the board: label ${issueRef(issue)} "${HUMAN_TASK}" there`);
+      await p.tracker.label(issue, HUMAN_TASK, PLAN_NOTE.human);
+    } else if (move === "done") {
+      if (!p.tracker.complete) throw new Error(`the ${p.tracker.kind} tracker cannot close an issue as done from the board: close ${issueRef(issue)} there`);
+      await p.tracker.complete(issue, PLAN_NOTE.done);
+    } else await p.tracker.mark(issue, move === "build" ? "ready" : move, PLAN_NOTE[move]);
     auditCache.delete(p.project);
-    const said = move === "build" ? `queued ${issueRef(issue)} to build` : move === "plan" ? `queued ${issueRef(issue)} to plan` : `set ${issueRef(issue)} aside`;
-    db.addEvent(p.project, null, "owner", move === "later" ? "issues.unmark" : "issues.mark", said);
+    const said = move === "human" ? `${issueRef(issue)} is yours: taken as your own task` : move === "done" ? `closed ${issueRef(issue)} as done: the owner says the work is already there` : move === "build" ? `queued ${issueRef(issue)} to build` : move === "plan" ? `queued ${issueRef(issue)} to plan` : `set ${issueRef(issue)} aside`;
+    db.addEvent(p.project, null, "owner", move === "human" ? "issues.task" : move === "done" ? "issues.done" : move === "later" ? "issues.unmark" : "issues.mark", said);
     void d.dispatch();
     d.changed();
     return c.json(planView(await planFor(p)));

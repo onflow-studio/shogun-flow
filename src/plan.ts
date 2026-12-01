@@ -8,10 +8,11 @@ import type { AuditIssue } from "./audit.ts";
 import type { HrView } from "./core/hr.ts";
 import { issueRef } from "./core/outcome.ts";
 import type { IssueProposal, Move } from "./core/proposals.ts";
+import { isHumanTask } from "./core/tasks.ts";
 import type { Card, HrMessage } from "./core/types.ts";
 
 /** The three decisions the owner makes on a card: queue it to build, to plan first, or set it aside. */
-export type PlanMove = "build" | "plan" | "later";
+export type PlanMove = "build" | "plan" | "later" | "done" | "human";
 
 /** How much of an issue's body the card's detail shows. */
 export const BODY_CHARS = 320;
@@ -71,6 +72,8 @@ export interface PlanView {
   cards: PlanCard[];
   /** How many are left to sort (`cards.length`). */
   waiting: number;
+  /** The open issues labelled `human task`: the owner's own, which no agent takes, shown apart from the agents' backlog. */
+  mine?: Array<{ id: string; ref: string; title: string; url: string }>;
   chat: HrView;
   /** Null when the issues could not be read; `error` says why. */
   error: string | null;
@@ -95,11 +98,13 @@ export interface PlanInput {
   chat: HrView;
 }
 
-/** A product manager move the owner can take on a card directly, or null when it is not one of the three. */
+/** A product manager move the owner can take on a card directly, or null when it is not one of the five. */
 function asPlanMove(move: Move): PlanMove | null {
   if (move === "build") return "build";
   if (move === "plan") return "plan";
   if (move === "later" || move === "wont-do" || move === "next") return "later";
+  if (move === "done") return "done";
+  if (move === "human") return "human";
   return null;
 }
 
@@ -150,7 +155,37 @@ export function planView(input: PlanInput): PlanView {
   // The ones the product manager weighed in on first (newest proposal first), then the rest in the audit's order.
   cards.sort((a, b) => Number(b.fromPm) - Number(a.fromPm) || (recs.get(b.id)?.ts ?? 0) - (recs.get(a.id)?.ts ?? 0));
 
-  return { ...base, cards, waiting: cards.length, error: input.error };
+  const mine = input.issues.filter((i) => isHumanTask(i.labels)).map((i) => ({ id: i.id, ref: issueRef(i.id), title: i.title, url: i.url }));
+  return { ...base, cards, waiting: cards.length, mine, error: input.error };
+}
+
+/** A run of this many change lines in a row, or more, is folded into one in the conversation. */
+export const FOLD_CHANGES = 3;
+
+/** A conversation's lines as it is drawn: each message, or a run of change lines (`Accepted: …`) folded into one. */
+export type ChatItem = { kind: "line"; message: HrMessage } | { kind: "changes"; id: number; lines: HrMessage[] };
+
+/**
+ * The conversation with its bookkeeping folded: `FOLD_CHANGES` or more change lines in a row (the moves accepted on
+ * What's next, or on their own after two hours) become one item, so the panel reads as a chat and not as a log.
+ */
+export function foldChanges(messages: HrMessage[]): ChatItem[] {
+  const out: ChatItem[] = [];
+  let run: HrMessage[] = [];
+  const flush = () => {
+    if (run.length >= FOLD_CHANGES) out.push({ kind: "changes", id: run[0]!.id, lines: run });
+    else for (const message of run) out.push({ kind: "line", message });
+    run = [];
+  };
+  for (const m of messages) {
+    if (m.who === "change") run.push(m);
+    else {
+      flush();
+      out.push({ kind: "line", message: m });
+    }
+  }
+  flush();
+  return out;
 }
 
 /** The Plan page's two modes: talking to the product manager, or a session sorting the backlog. */

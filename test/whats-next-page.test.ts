@@ -26,7 +26,7 @@ describe("the What's next page", () => {
     expect(titles(doc)).toEqual(["goal", "suggestions", "now"]);
     expect(doc.querySelector("[data-whats-next-goal]")!.textContent).toContain("no goal yet: write one so the product manager reads the backlog against it");
     const none = doc.querySelector("[data-no-suggestions]")!;
-    expect(none.textContent).toContain("no suggestions. ask the product manager on Plan, or it reads the backlog every 6 hours when it is on.");
+    expect(none.textContent).toContain("no suggestions. ask the product manager on Backlog, or it reads the backlog every 6 hours when it is on.");
     expect(none.querySelector("[data-pm-off]")!.textContent).toContain("it is off in this project.");
     expect(none.querySelector("[data-pm-off] button")!.textContent).toBe("turn on");
     expect(none.querySelector("a")!.getAttribute("href")).toMatch(/team\/product-manager$/);
@@ -121,7 +121,7 @@ describe("What's next without a chat", () => {
   const chat: HrView = { status: "idle", messages: [{ id: 1, project: P, ts: Date.now(), who: "pm", text: "Build the export first.", choices: [], status: null }], attach: null, quietSince: null };
   const view: WhatsNextView = { goal: "", role: { exists: true, on: true }, suggestions: [], now: [], linedUp: { build: [], plan: [], next: [] }, error: null, chat };
 
-  it("renders no product manager chat, only a link to talk to it on Plan", async () => {
+  it("renders no product manager chat, only a link to the Backlog page", async () => {
     const asked: string[] = [];
     vi.stubGlobal("fetch", vi.fn(async (url: string) => (asked.push(String(url)), new Response(JSON.stringify(view), { headers: { "content-type": "application/json" } }))));
     const el = document.createElement("div");
@@ -135,7 +135,7 @@ describe("What's next without a chat", () => {
     expect(el.textContent).not.toContain("Build the export first.");
     expect(asked.some((u) => /\/pm(\?|$)/.test(u))).toBe(false);
     const talk = el.querySelector("[data-talk-on-plan]")!;
-    expect(talk.textContent).toBe("Talk to your product manager on Plan →");
+    expect(talk.textContent).toBe("Sort the backlog, or talk to your product manager →");
     expect(talk.getAttribute("href")).toBe(`#/plan?project=${P}`);
     act(() => root.unmount());
     el.remove();

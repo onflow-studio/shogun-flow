@@ -833,6 +833,11 @@ export class Db {
       .all(...projects, since, until, limit) as unknown as Array<{ id: number; project: string; chat: ChatKind; ts: number; who: "hr" | "pm" | "ask" }>;
   }
 
+  /** Forgets every line of a project's chat (HR's unless said); how many there were. */
+  clearHrMessages(project: string, chat: ChatKind = "hr"): number {
+    return Number(this.db.prepare("DELETE FROM hr_messages WHERE project = ? AND chat = ?").run(project, chat).changes);
+  }
+
   /** Closes the open questions of a project's chat (HR's unless said). */
   closeHrQuestions(project: string, status: "answered" | "dismissed", chat: ChatKind = "hr"): void {
     this.db.prepare("UPDATE hr_messages SET status = ? WHERE project = ? AND chat = ? AND who = 'ask' AND status = 'open'").run(status, project, chat);

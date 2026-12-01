@@ -2698,3 +2698,12 @@ main {
 .setup-links a[aria-current="page"] {
   color: var(--color-text);
 }
+/* A narrowed menu column cuts its words, never wraps or spills them. */
+.nav-brand .word,
+.nav-place .label,
+.nav-side-head {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

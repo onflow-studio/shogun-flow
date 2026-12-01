@@ -316,6 +316,21 @@ export class Chat {
     this.d.changed();
   }
 
+  /**
+   * Clears the conversation: the session is let go and every line forgotten, so the next message starts a new
+   * session told nothing of what was said. What the chat changed stays changed, and its events stay in the activity.
+   */
+  async clear(): Promise<void> {
+    const s = this.state();
+    if (s && s.status !== "ended") {
+      await this.d.sessions.kill(s.session);
+      this.save({ ...s, status: "ended", quiet_since: undefined });
+    }
+    const lines = this.d.db.clearHrMessages(this.d.project, this.kind);
+    if (lines > 0 || (s && s.status !== "ended")) this.d.db.addEvent(this.d.project, null, "owner", `${this.kind}.cleared`, `cleared the conversation with ${this.spec.name}`);
+    this.d.changed();
+  }
+
   /** Lets a session go that has waited on the owner for an hour; what the owner says next starts a new one. */
   async endIfIdle(now = Date.now()): Promise<boolean> {
     const s = this.state();

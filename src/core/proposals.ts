@@ -8,6 +8,8 @@
 //   PROPOSE next #12 at 2: <why>          the issue joins the next list at that rank
 //   PROPOSE later #13: <why>              the issue waits for a later batch
 //   PROPOSE wont-do #14: <why>            the issue is marked as not to be done
+//   PROPOSE done #19: <why>               the issue is closed as done: the work is already there
+//   PROPOSE human #20: <why>              the issue is the owner's own task: labelled `human task`, no agent takes it
 //   PROPOSE duplicate #15 of #9: <why>    the issue is closed as a duplicate, with a comment
 //   PROPOSE split #16: <title> | <title>  the owner gets the pieces as a comment, never new issues
 //   PROPOSE file: <title>                 a new issue, its body on the lines up to `END PROPOSE`
@@ -20,7 +22,7 @@
 import type { Card, Choice } from "./types.ts";
 import { issueRef } from "./outcome.ts";
 
-export type Move = "build" | "plan" | "next" | "later" | "wont-do" | "duplicate" | "split" | "file";
+export type Move = "build" | "plan" | "next" | "later" | "wont-do" | "done" | "human" | "duplicate" | "split" | "file";
 
 /** One proposal as the setting `<project>:hr.proposal:<card>` keeps it, beside HR's own kinds. */
 export interface IssueProposal {
@@ -43,7 +45,7 @@ export interface IssueProposal {
   build?: boolean;
 }
 
-export const MOVES: readonly Move[] = ["build", "plan", "next", "later", "wont-do", "duplicate", "split", "file"];
+export const MOVES: readonly Move[] = ["build", "plan", "next", "later", "wont-do", "done", "human", "duplicate", "split", "file"];
 /** The moves accepted on their own after `AUTO_ACCEPT_MS` without a word from the owner. */
 export const HARMLESS: readonly Move[] = ["next", "later"];
 export const AUTO_ACCEPT_MS = 2 * 3_600_000;
@@ -62,7 +64,7 @@ export const PROPOSAL_CHOICES: Choice[] = [
 export const proposalPattern = (move: Move): string => `proposal: ${move}`;
 
 const ID = String.raw`#?([A-Za-z]+-\d+|\d+)`;
-const LINE = new RegExp(String.raw`^PROPOSE\s+(build|plan|next|later|wont-do|won't-do|duplicate|split)\s+${ID}(?:\s+at\s+(\d+))?(?:\s+of\s+${ID})?\s*:\s*(.*)$`, "i");
+const LINE = new RegExp(String.raw`^PROPOSE\s+(build|plan|next|later|wont-do|won't-do|done|human|duplicate|split)\s+${ID}(?:\s+at\s+(\d+))?(?:\s+of\s+${ID})?\s*:\s*(.*)$`, "i");
 /** `PROPOSE file: <title>` or `PROPOSE file and build: <title>`; the body follows on its own lines. */
 const FILE_LINE = /^PROPOSE\s+file(\s+and\s+build)?\s*:\s*(.*)$/i;
 const END_LINE = /^END\s+PROPOSE$/i;
@@ -93,6 +95,10 @@ export function moveWords(p: Pick<IssueProposal, "move" | "issue" | "rank" | "of
       return `move ${ref} to later`;
     case "wont-do":
       return `mark ${ref} as won't do`;
+    case "done":
+      return `close ${ref} as done`;
+    case "human":
+      return `make ${ref} your own task`;
     case "duplicate":
       return `close ${ref} as a duplicate of ${p.of ? issueRef(p.of) : "another issue"}`;
     case "split":
@@ -115,6 +121,10 @@ export function moveLine(p: Pick<IssueProposal, "move" | "rank" | "of" | "titles
       return "later";
     case "wont-do":
       return "won't do";
+    case "done":
+      return "already done: close it";
+    case "human":
+      return "yours to do, not an agent's";
     case "duplicate":
       return `duplicate of ${p.of ? issueRef(p.of) : "another issue"}`;
     case "split":

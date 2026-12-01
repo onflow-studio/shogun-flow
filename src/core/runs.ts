@@ -3078,6 +3078,14 @@ export class RunManager {
       this.d.db.setSetting(key, JSON.stringify(withRank(rank, p.issue, p.rank)));
     } else if (p.move === "later" || p.move === "wont-do") {
       await t.mark(p.issue, p.move, note);
+    } else if (p.move === "human") {
+      if (!t.label) throw new Error(`the ${t.kind} tracker cannot label an issue from the board: label ${issueRef(p.issue)} "${HUMAN_TASK}" there`);
+      await t.label(p.issue, HUMAN_TASK, note);
+      this.d.db.addEvent(this.d.project, card.run_id, by, "issues.task", `${issueRef(p.issue)} is yours: the product manager's proposal`);
+    } else if (p.move === "done") {
+      if (!t.complete) throw new Error(`the ${t.kind} tracker cannot close an issue as done from the board: close ${issueRef(p.issue)} there`);
+      await t.complete(p.issue, note);
+      this.d.db.addEvent(this.d.project, card.run_id, by, "issues.done", `closed ${issueRef(p.issue)} as done: the product manager's proposal`);
     } else if (p.move === "duplicate") {
       if (t.close) await t.close(p.issue, `${note}\n\nDuplicate of ${issueRef(p.of ?? "")}.`, p.of ?? undefined);
       else await t.mark(p.issue, "off", `${note}\n\nDuplicate of ${issueRef(p.of ?? "")}: this tracker cannot close it from here.`);
@@ -3089,7 +3097,8 @@ export class RunManager {
     this.d.db.addEvent(this.d.project, card.run_id, by, by === "owner" ? "proposal.accepted" : "proposal.auto", `${by === "owner" ? "the owner accepted" : "accepted after two hours"}: ${p.what}${filed ? `, filed as ${issueRef(filed)}${p.build ? " and queued to build" : ""}` : ""}`.slice(0, 300));
     // A line in the chat so the owner sees the outcome, with the new issue's ref as a link (the chat renders refs); a filed issue names it, any other move says what it did.
     const done = filed ? `Filed ${issueRef(filed)}${p.build ? " and queued it to build" : ""}.` : `Accepted: ${p.what}.`;
-    this.d.db.addHrMessage({ project: this.d.project, who: "change", text: done, chat: "pm" });
+    // A move accepted on its own after the wait is the activity's, not the conversation's: the chat keeps what the owner did and any issue filed.
+    if (by === "owner" || filed) this.d.db.addHrMessage({ project: this.d.project, who: "change", text: done, chat: "pm" });
     this.d.changed();
   }
 
