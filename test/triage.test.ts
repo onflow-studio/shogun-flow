@@ -483,6 +483,51 @@ describe("triage on a card", () => {
     expect(db.getRun(run.id)!.status).toBe("working");
   });
 
+  /** A blocked card triage rewrote with two choices of its own, on a run that has ended since. */
+  const endedQuestion = async (pr?: number) => {
+    verdict = async () => json({ verdict: "question", line: "#7: the endpoint is done but E2E is red. Build both here, or fix E2E only?", choices: ["build both in this PR", "follow-ups, fix E2E only"], why: "a scope call" });
+    const { run, card } = await blocked();
+    await triaged(card.id);
+    sessions.alive.delete(run.session);
+    db.updateRun(run.id, { status: "failed", ended_at: Date.now(), ...(pr ? { pr } : {}) });
+    return { run, card: db.getCard(card.id)! };
+  };
+  const promptOf = (id: string) => readFileSync(join(deps.dataDir, "runs", id, "prompt.txt"), "utf8");
+
+  for (const option of [0, 1]) {
+    it(`a triage choice on a blocked card of an ended run with no pull request starts the run again with it (option ${option})`, async () => {
+      const { run, card } = await endedQuestion();
+      expect(card).toMatchObject({ status: "open", triage: "question" });
+      const label = card.choices[option]!.label;
+      await runs.answer(card.id, { option });
+      const [again, ...more] = db.liveRuns();
+      expect(more).toEqual([]);
+      expect(again).toMatchObject({ role: "builder", issue: "7" });
+      expect(again!.id).not.toBe(run.id);
+      expect(promptOf(again!.id)).toContain(`The owner read that and answered: ${label}`);
+      expect(promptOf(again!.id)).toContain(card.question);
+      expect(sessions.sent).toEqual([]);
+      expect(db.getCard(card.id)).toMatchObject({ status: "answered", answer: `started again: ${label}` });
+      expect(db.runEvents(run.id).filter((e) => e.type === "blocked.again").map((e) => e.summary)).toEqual([`#7 starts again with the owner's answer: ${label}`]);
+    });
+  }
+
+  it("a triage choice on a blocked card of an ended run with a pull request starts a builder on it with that choice", async () => {
+    const { run, card } = await endedQuestion(41);
+    await runs.answer(card.id, { option: 1 });
+    const [fix] = db.liveRuns();
+    expect(fix).toMatchObject({ role: "builder", pr: 41, branch: run.branch });
+    expect(promptOf(fix!.id)).toContain("The owner answered: follow-ups, fix E2E only");
+    expect(db.getCard(card.id)).toMatchObject({ status: "answered", answer: "sent to a builder" });
+  });
+
+  it("keeps the card of an ended run when another run already works on its issue", async () => {
+    const { card } = await endedQuestion();
+    await runs.start(ISSUE, "dispatcher");
+    await expect(runs.answer(card.id, { option: 0 })).rejects.toThrow("a builder run is working on it");
+    expect(db.getCard(card.id)).toMatchObject({ status: "open" });
+  });
+
   it("handled: the session gets the answer as the owner's reply would, a line on the board, nothing on the phone", async () => {
     verdict = async () => json({ verdict: "handled", line: "told the builder to bring main in and carry on", answer: "Bring main in and carry on; CI covers the rest.", why: "an engineer would" });
     const { run, card } = await blocked();
