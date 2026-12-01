@@ -1,4 +1,4 @@
-/* The redesign's Inbox (InboxView.tsx, SPEC "Inbox"): a 380px list and the open decision beside it. */
+/* The redesign's Inbox (InboxView.tsx, SPEC "Inbox"): a list (380px until its edge is dragged) and the open decision beside it. */
 
 .board-view:has(> .ix) {
   height: 100%;
@@ -6,11 +6,20 @@
   flex-direction: column;
 }
 .ix {
+  /* The list never takes more than 60% of the page, whatever width was kept on a wider window. */
+  --list-w: min(var(--panel-list, 380px), 60%);
+  position: relative;
   flex: 1;
   min-height: 0;
   display: grid;
-  grid-template-columns: 380px minmax(0, 1fr);
+  grid-template-columns: var(--list-w) minmax(0, 1fr);
   overflow: hidden;
+}
+/* Under 1100px its edge is hidden, so a width kept on a wider window gives way to the list's own. */
+@media (max-width: 1100px) {
+  .ix {
+    --list-w: min(380px, 60%);
+  }
 }
 
 /* ---- the list ---- */
