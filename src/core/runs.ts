@@ -11,7 +11,7 @@ import { KIND_TYPES } from "../activity.ts";
 import { type AuditInput, auditState } from "../audit.ts";
 import { STATE_WORDS } from "../whatsnext.ts";
 import { BASE_FIX, baseIssue, failsOnBase, short } from "./base.ts";
-import { DEPLOY_WINDOW_MS, deployChanges, type DeployWord, shippedView, spanWords } from "./deploys.ts";
+import { DEPLOY_WINDOW_MS, deployChanges, type DeployWord, failedAfterDeploy, shippedView, spanWords } from "./deploys.ts";
 import { span, WAKE_GRACE_MS } from "./clock.ts";
 import { type Db, TOUCH_TYPES } from "./db.ts";
 import { type Parts, skipLabel, STUCK_PHONE_MS, type Stuck } from "./dispatcher.ts";
@@ -141,6 +141,8 @@ export interface RunDeps {
 
 /** The sweep of old run folders and events runs once in this long. */
 const SWEEP_EVERY_MS = 86_400_000;
+/** A failed deploy card's first choice when the deploy job passed and only a later job failed. */
+const RERUN_FAILED = "rerun the failed jobs";
 /** The setting the owner's notes to every agent are kept in, after the project's slug. */
 export const NOTES_SETTING = "notes";
 /** How long a pull request's files, read for the lanes, are kept before being read again; the submodules the base declares too. */
@@ -5433,20 +5435,35 @@ export class RunManager {
 
   /**
    * One card for a failed deploy, on the merged run's issue: retry the deploy (a workflow only: a commit status
-   * cannot be run again), or a ci-fixer on the base. With neither choice no card opens; the `deploy.failed`
+   * cannot be run again), or a ci-fixer on the base. When the run's deploy job passed and only another job
+   * failed (`failedAfterDeploy` over `CodeHost.deployJobs`), the card says the release is live and its retry
+   * reruns only the failed jobs. With neither choice no card opens; the `deploy.failed`
    * event and Home's stopped item say it. A card already open for the issue is kept.
    */
   private async deployFailedCard(merged: Run, runId: number, url: string): Promise<void> {
     const { db, project } = this.d;
     if (db.openCards(undefined, project).some((c) => c.kind === "stuck" && c.issue === merged.issue && !c.run_id)) return;
-    const retry = this.d.deploySource?.()?.kind === "workflow";
+    const workflow = this.d.deploySource?.()?.kind === "workflow";
+    // The deploy job passed and only a later one failed: the release is live, and only the failed jobs run again.
+    let after: string[] | null = null;
+    if (workflow && this.d.codeHost.deployJobs) {
+      try {
+        after = failedAfterDeploy(await this.d.codeHost.deployJobs(runId));
+      } catch {
+        after = null;
+      }
+    }
+    const retry = workflow && !after;
     const fixer = !!this.roleAt("red") && !!this.d.codeHost.baseChecks;
     const choices: Choice[] = [
+      ...(after ? [{ label: RERUN_FAILED, description: `only the failed jobs of deploy ${runId} run again; the release is not deployed again` }] : []),
       ...(retry ? [{ label: "retry the deploy", description: `the deploy workflow runs again on ${this.d.baseBranch}` }] : []),
       ...(fixer ? [{ label: "fix the base (ci-fixer)", description: `a ci-fixer reads why ${this.d.baseBranch} fails and opens a pull request for it` }] : []),
     ];
     if (!choices.length) return;
-    const question = `${issueRef(merged.issue)} ${merged.title}\nthe deploy of #${merged.pr} failed: ${retry ? "retry it, or open" : "open"} a ci-fixer on ${this.d.baseBranch}?`;
+    const question = after
+      ? `${issueRef(merged.issue)} ${merged.title}\nthe release of #${merged.pr} is live; ${after.join(", ")} failed after it: rerun the failed jobs, or open a ci-fixer on ${this.d.baseBranch}?`
+      : `${issueRef(merged.issue)} ${merged.title}\nthe deploy of #${merged.pr} failed: ${retry ? "retry it, or open" : "open"} a ci-fixer on ${this.d.baseBranch}?`;
     const card = db.openCard({ project, run_id: null, issue: merged.issue, kind: "stuck", question: question.slice(0, 600), detail: `${merged.url}\n\n${url}`, choices });
     db.setSetting(`${project}:deploy.card:${card.id}`, String(runId));
     db.addEvent(project, merged.id, "shogun", "card", `stuck: ${question.replace("\n", ": ")}`.slice(0, 300));
@@ -5461,10 +5478,11 @@ export class RunManager {
     if (runId === null) return false;
     const choice = a.option !== undefined ? card.choices[a.option] : undefined;
     if (!choice) return true;
-    if (choice.label.startsWith("retry")) {
+    if (choice.label.startsWith("retry") || choice.label === RERUN_FAILED) {
       if (!this.d.codeHost.rerunWorkflow) throw new Error("the code host cannot run a workflow again");
-      await this.d.codeHost.rerunWorkflow(Number(runId));
-      db.addEvent(project, null, by, "deploy.retry", `deploy ${runId} asked to run again`);
+      const failedOnly = choice.label === RERUN_FAILED;
+      await this.d.codeHost.rerunWorkflow(Number(runId), failedOnly);
+      db.addEvent(project, null, by, "deploy.retry", failedOnly ? `deploy ${runId}: its failed jobs asked to run again` : `deploy ${runId} asked to run again`);
     } else {
       const base = await this.baseState();
       if (!base) throw new Error(`${this.d.baseBranch}'s checks could not be read`);

@@ -1,7 +1,7 @@
 // GitHub through the `gh` CLI, so there is no token to create: whoever is logged in to `gh` is who
 // shogun-flow acts as. Two adapters: GitHub Issues as the tracker (an issue is ready when it
 // carries the ready label), and GitHub as the code host of every setup's pull requests.
-import type { BaseChecks, Checks, CodeHost, DeployRun, Issue, MergeMethod, PrState, Tracker } from "../core/types.ts";
+import type { BaseChecks, Checks, CodeHost, DeployJob, DeployRun, Issue, MergeMethod, PrState, Tracker } from "../core/types.ts";
 import { commentsText } from "./comments.ts";
 import { exec, type ExecResult } from "./exec.ts";
 
@@ -478,9 +478,15 @@ export class GithubCodeHost extends Gh implements CodeHost {
     return runs;
   }
 
-  /** Starts a workflow run again, all of its jobs. */
-  async rerunWorkflow(runId: number): Promise<void> {
-    await this.gh(["run", "rerun", String(runId)]);
+  /** A workflow run's jobs and their conclusions, in lower case. */
+  async deployJobs(runId: number): Promise<DeployJob[]> {
+    const rows = JSON.parse(await this.gh(["run", "view", String(runId), "--json", "jobs", "--jq", "[.jobs[] | {name, conclusion}]"]) || "[]") as Array<{ name: string; conclusion: string | null }>;
+    return rows.map((j) => ({ name: j.name, conclusion: j.conclusion ? j.conclusion.toLowerCase() : null }));
+  }
+
+  /** Starts a workflow run again: all of its jobs, or only those that failed. */
+  async rerunWorkflow(runId: number, failedOnly = false): Promise<void> {
+    await this.gh(["run", "rerun", String(runId), ...(failedOnly ? ["--failed"] : [])]);
   }
 
   /** Asks for each failing check run at the pull request's head again; a commit status cannot be asked for. */

@@ -140,6 +140,18 @@ describe("GitHub as the code host", () => {
     expect(calls).toEqual([["api", "--method", "PUT", "repos/{owner}/{repo}/pulls/41/update-branch", "-f", "expected_head_sha=1f3a9c0"]]);
   });
 
+  it("reads a deploy run's jobs and reruns all of it or only its failed jobs", async () => {
+    const { t, calls } = host({ stdout: JSON.stringify([{ name: "deploy", conclusion: "SUCCESS" }, { name: "smoke", conclusion: "failure" }, { name: "notify", conclusion: null }]) });
+    expect(await t.deployJobs(9000)).toEqual([{ name: "deploy", conclusion: "success" }, { name: "smoke", conclusion: "failure" }, { name: "notify", conclusion: null }]);
+    await t.rerunWorkflow(9000);
+    await t.rerunWorkflow(9000, true);
+    expect(calls).toEqual([
+      ["run", "view", "9000", "--json", "jobs", "--jq", "[.jobs[] | {name, conclusion}]"],
+      ["run", "rerun", "9000"],
+      ["run", "rerun", "9000", "--failed"],
+    ]);
+  });
+
   it("names a pull request's failing checks, each once", async () => {
     expect(await pr({ statusCheckRollup: [{ name: "test", status: "COMPLETED", conclusion: "FAILURE" }, { name: "test", status: "COMPLETED", conclusion: "FAILURE" }, { context: "ci/lint", state: "ERROR" }, { name: "build", status: "COMPLETED", conclusion: "SUCCESS" }] })).toMatchObject({ checks: "red", failed: ["test", "ci/lint"] });
   });

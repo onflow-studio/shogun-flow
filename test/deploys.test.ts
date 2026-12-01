@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { deployChanges, liveMedian, shippedView, shipWords, spanWords } from "../src/core/deploys.ts";
+import { deployChanges, failedAfterDeploy, liveMedian, shippedView, shipWords, spanWords } from "../src/core/deploys.ts";
 import type { DeployRun } from "../src/core/types.ts";
 
 const T0 = Date.UTC(2026, 9, 8, 12);
@@ -63,5 +63,22 @@ describe("where each merge's deploy stands", () => {
     expect(shipWords({ state: "failed", liveAt: null, mergedAt: T0 })).toBe("deploy failed");
     expect(shipWords({ state: "waiting", liveAt: null, mergedAt: T0 })).toBe("waiting for a deploy");
     expect([spanWords(40_000), spanWords(12 * MIN), spanWords(125 * MIN), spanWords(120 * MIN)]).toEqual(["40 s", "12 min", "2 h 5 min", "2 h"]);
+  });
+});
+
+describe("a red deploy whose deploy job passed", () => {
+  const job = (name: string, conclusion: string | null) => ({ name, conclusion });
+
+  it("names the jobs that failed after the deploy job passed", () => {
+    expect(failedAfterDeploy([job("build", "success"), job("Deploy to production", "success"), job("smoke", "failure"), job("notify", "skipped")])).toEqual(["smoke"]);
+    expect(failedAfterDeploy([job("release", "success"), job("e2e", "timed_out"), job("lighthouse", "failure")])).toEqual(["e2e", "lighthouse"]);
+  });
+
+  it("is null when the deploy job failed, none is named as one, or nothing failed", () => {
+    expect(failedAfterDeploy([job("build", "success"), job("deploy", "failure"), job("smoke", "skipped")])).toBeNull();
+    expect(failedAfterDeploy([job("deploy", "cancelled"), job("smoke", "failure")])).toBeNull();
+    expect(failedAfterDeploy([job("build", "success"), job("smoke", "failure")])).toBeNull();
+    expect(failedAfterDeploy([job("deploy", "success"), job("smoke", "success")])).toBeNull();
+    expect(failedAfterDeploy([])).toBeNull();
   });
 });
