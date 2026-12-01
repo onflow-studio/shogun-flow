@@ -30,6 +30,8 @@ interface RollupItem {
 }
 
 const RED = new Set(["FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE", "ERROR"]);
+/** A workflow run's statuses while it waits for a runner or runs (never one waiting on a person's approval). */
+const UNDERWAY = new Set(["queued", "in_progress", "requested", "pending"]);
 const DEPLOY_COMMIT_MARGIN_MS = 5 * 60_000;
 
 const isRed = (i: RollupItem) => RED.has(i.conclusion ?? "") || RED.has(i.state ?? "");
@@ -365,12 +367,14 @@ export class GithubCodeHost extends Gh implements CodeHost {
     }
     const pr = JSON.parse(r.stdout) as { number: number; url: string; state: string; mergedAt: string | null; statusCheckRollup: RollupItem[] | null; headRefName: string; headRefOid: string; mergeable: string; isDraft?: boolean; labels: Array<{ name: string }> | null; files: Array<{ path: string }> | null; changedFiles: number; commits?: Array<{ oid: string; committedDate: string }> };
     const files = (pr.files ?? []).map((f) => f.path);
+    let checks = rollup(pr.statusCheckRollup ?? []);
+    if (checks === "green" && pr.state === "OPEN" && (await this.runsUnderway(pr.headRefOid))) checks = "pending";
     const headDate = pr.commits?.findLast((commit) => commit.oid === pr.headRefOid)?.committedDate;
     return {
       number: pr.number,
       url: pr.url,
       state: pr.state === "MERGED" ? "merged" : pr.state === "CLOSED" ? "closed" : "open",
-      checks: rollup(pr.statusCheckRollup ?? []),
+      checks,
       failed: failedNames(pr.statusCheckRollup ?? []),
       mergedAt: pr.mergedAt ? Date.parse(pr.mergedAt) : null,
       branch: pr.headRefName,
@@ -382,6 +386,22 @@ export class GithubCodeHost extends Gh implements CodeHost {
       // gh lists the first 100 files; a longer diff is not known whole.
       files: files.length >= pr.changedFiles ? files : null,
     };
+  }
+
+  /**
+   * Whether a workflow run at the commit is queued or running: one that waits for a runner has no
+   * check yet, so a rollup of what already finished is not the whole story. A failed read says no.
+   */
+  private async runsUnderway(sha: string): Promise<boolean> {
+    const out = await this.run(["run", "list", "--commit", sha, "--limit", "50", "--json", "status"], this.repo);
+    if (out.code !== 0) return false;
+    let rows: unknown;
+    try {
+      rows = JSON.parse(out.stdout || "[]");
+    } catch {
+      return false;
+    }
+    return Array.isArray(rows) && rows.some((r: { status?: string }) => UNDERWAY.has(r?.status ?? ""));
   }
 
   async merge(pr: number, method: MergeMethod, head: string): Promise<void> {
