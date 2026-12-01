@@ -247,9 +247,36 @@ export function transientApiError(error: string): boolean {
   return /\b(5\d\d|429)\b|overloaded|temporar|unable to process|unavailable|timed out|ECONNRESET/i.test(error);
 }
 
-/** A screen asking whether to trust a folder: Claude Code's and Codex's first-run question about where they were started. */
+const TRUST_QUESTION = /\b(do you trust|trust (the files in )?this (folder|directory)|trust the contents of this|i trust this folder|one you trust)\b/i;
+
+/** The choices only a folder-trust dialog offers: Claude Code's `Yes, proceed` / `No, exit` or `Yes, I trust this folder`, Codex's `Yes, continue` / `No, quit` or `Yes, allow Codex to work in this folder…`. */
+const TRUST_CHOICE = /^(yes,? (proceed|continue)|no,? (exit|quit)|yes,? i trust this folder|yes,? allow codex to work in this folder\b.*|no,? ask me to approve\b.*)$/i;
+
+/** A line of a diff or of code the agent shows: a line number with or without `+` / `-`, a `+` / `-` line, a hunk header, a tool result's `⎿`. */
+const CODE_LINE = /^\s*(\d+\s*[+-]?\s|[+-]{1,3}\s|@@|⎿)/;
+
+/** How far above its choices a dialog's question sits. */
+const DIALOG_ABOVE = 12;
+
+/**
+ * A screen asking whether to trust a folder: Claude Code's and Codex's first-run question about where they were
+ * started. Only the dialog itself counts: its menu at the screen's end offers a trust dialog's choices, and its
+ * question sits in the lines just above them, never in a diff or code line the agent showed there.
+ */
 export function trustPrompt(screen: string): boolean {
-  return /\b(do you trust|trust (the files in )?this (folder|directory)|trust the contents of this|i trust this folder|one you trust)\b/i.test(screen);
+  const choices = screenChoices(screen);
+  if (!choices.some((c) => TRUST_CHOICE.test(c.label))) return false;
+  const lines = screen.split("\n").map((l) => l.replace(/[│|]/g, " ").trimEnd());
+  while (lines.length && !lines.at(-1)) lines.pop();
+  let first = lines.length - 1;
+  for (let i = lines.length - 1; i >= 0 && lines.length - i <= 25; i--) {
+    if (lines[i]!.includes(choices[0]!.label)) {
+      first = i;
+      break;
+    }
+  }
+  const dialog = lines.slice(Math.max(0, first - DIALOG_ABOVE)).filter((l) => !CODE_LINE.test(l));
+  return TRUST_QUESTION.test(dialog.join("\n"));
 }
 
 /** The lines of a screen worth showing on a card. */

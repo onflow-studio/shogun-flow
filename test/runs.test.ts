@@ -12,7 +12,7 @@ import { ConfigSchema, deploySource } from "../src/config.ts";
 import { SleepWatch } from "../src/core/clock.ts";
 import { Db, HELD, MERGE_QUEUED } from "../src/core/db.ts";
 import { planDispatch, STUCK_PHONE_MS, stuckOn } from "../src/core/dispatcher.ts";
-import { endingOf, screenChoices } from "../src/core/outcome.ts";
+import { endingOf, screenChoices, trustPrompt } from "../src/core/outcome.ts";
 import { landedText, WORK_PROBE_MS } from "../src/core/park.ts";
 import { grantChoices } from "../src/core/grants.ts";
 import { RECOMMENDED_AFTER_MS } from "../src/core/rules.ts";
@@ -1936,6 +1936,36 @@ describe("a start", () => {
     expect(sessions.sent).toEqual([]);
     expect(sessions.alive.has(run.session)).toBe(false);
     expect(db.openCards()).toMatchObject([{ kind: "failed", question: expect.stringContaining("safety stop") }]);
+  });
+
+  it("reads a diff about the trust dialog over a permission prompt as a permission, never a safety stop", async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    await runs.onHook(run.id, "PreToolUse", { tool_name: "Edit", tool_input: { file_path: "src/core/outcome.ts" } });
+    sessions.screen = [
+      "⏺ Update(src/core/outcome.ts)",
+      "  ⎿  Updated src/core/outcome.ts with 2 additions",
+      "       248  /**",
+      "       249 +  * Claude Code shows a blocking \"Do you trust this folder?\" dialog on first run,",
+      "       250 +  * with Yes, proceed and No, exit under it.",
+      "       251    */",
+      "",
+      "╭──────────────────────────────────────────────────────╮",
+      "│ Edit file                                            │",
+      "│   12 - // trust the files in this folder? never asked │",
+      "│   12 + // Do you trust the files in this folder?      │",
+      "│ Do you want to make this edit to outcome.ts?         │",
+      "│ ❯ 1. Yes                                             │",
+      "│   2. Yes, allow all edits during this session        │",
+      "│   3. No, and tell Claude what to do differently (esc)│",
+      "╰──────────────────────────────────────────────────────╯",
+      "",
+    ].join("\n");
+    await runs.onHook(run.id, "Notification", { message: "Claude needs your permission to use Edit" });
+    expect(status(run.id)).toBe("waiting");
+    expect(db.openCards()).toMatchObject([{ kind: "permission" }]);
+    // The same words in a diff above a trust dialog's own choices never stand in for its question.
+    expect(trustPrompt("+ Do you trust this folder?\n 12 + i trust this folder\n\nPick one\n❯ 1. Yes, proceed\n  2. No, exit\n")).toBe(false);
+    expect(trustPrompt("Do you trust the contents of this directory?\n\n› 1. Yes, continue\n  2. No, quit\n")).toBe(true);
   });
 
   it("dismisses the cards of runs on the issue that ended before a newer run's card, never another issue's", async () => {
