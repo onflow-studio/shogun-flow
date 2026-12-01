@@ -3253,6 +3253,45 @@ describe("the merge line", () => {
     lanes = [];
   });
 
+  it("ends a reviewer's session at its verdict while it waits in line: a question it asks after is no card and holds nothing", async () => {
+    tracker.behindBase.add(41);
+    const first = await reading(ISSUE, 41);
+    const second = await reading(OTHER, 42);
+    await say(first, "REVIEW OK");
+    await say(second, "REVIEW OK");
+    expect(db.getRun(second.id)!.status).toBe("checking");
+    expect(sessions.alive.has(second.session)).toBe(false);
+    expect(types(second.id)).toContain("review.end");
+    // What its session still sends (a question, another turn) is not heard.
+    await runs.onHook(second.id, "PreToolUse", { tool_name: "AskUserQuestion", tool_input: { questions: [{ question: "Merge it, or have a builder take the suggestions first?", options: [{ label: "merge" }, { label: "builder" }] }] } });
+    await say(second, "Shall I merge it?");
+    expect(db.openCards()).toEqual([]);
+    expect(db.getRun(second.id)!.status).toBe("checking");
+    // The first merges, and the second goes on in the line.
+    await runs.monitor();
+    await runs.monitor();
+    expect(tracker.log.filter((l) => /^(merge|update) /.test(l))).toEqual(["update 41 1f3a9c0", "merge 41 squash 5a6b7c8", "update 42 1f3a9c0", "merge 42 squash 5a6b7c8"]);
+  });
+
+  it("puts a reviewer that left the line on a question after its verdict back in its place, where it is updated and merged", async () => {
+    tracker.behindBase.add(41);
+    const first = await reading(ISSUE, 41);
+    const second = await reading(OTHER, 42);
+    await say(first, "REVIEW OK");
+    await say(second, "REVIEW OK");
+    // A session from before the verdict ended it: it asked, then idled on the owner's answer.
+    db.updateRun(second.id, { status: "idle" });
+    sessions.alive.set(second.session, { dead: false, exitStatus: null });
+    await runs.monitor();
+    expect(db.getRun(second.id)!.status).toBe("checking");
+    expect(sessions.alive.has(second.session)).toBe(false);
+    expect(db.openCards()).toEqual([]);
+    // The first merged; the second, back in line, is updated with the base and merges on its next pass.
+    expect(tracker.log.filter((l) => /^(merge|update) /.test(l))).toEqual(["update 41 1f3a9c0", "merge 41 squash 5a6b7c8", "update 42 1f3a9c0"]);
+    await runs.monitor();
+    expect(tracker.log.filter((l) => /^(merge|update) /.test(l))).toEqual(["update 41 1f3a9c0", "merge 41 squash 5a6b7c8", "update 42 1f3a9c0", "merge 42 squash 5a6b7c8"]);
+  });
+
   it("shows the line: each one's place and what it waits for, in plain words", async () => {
     const line = () => runs.mergeLineView().map((x) => [x.place, x.pr, x.state, x.text]);
     tracker.behindBase.add(41);

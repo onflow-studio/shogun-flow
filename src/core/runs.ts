@@ -1442,6 +1442,8 @@ export class RunManager {
     db.updateRun(run.id, { last_event_at: Date.now() });
     // The session has its prompt (or is already past it): the owner's words held while it started go in now.
     if (s.kind !== "started") await this.typeHeldReplies(run.id);
+    // A reviewer's verdict is its hand-over: a question or another turn after it is no card, and its session ends.
+    if (this.verdictIn(run) && (s.kind === "ask" || s.kind === "permission" || s.kind === "turn-end")) return this.endReading(run);
     switch (s.kind) {
       case "started":
         db.updateRun(run.id, { session_id: s.sessionId });
@@ -2529,7 +2531,22 @@ export class RunManager {
     const reviewed = heads.size === 1 ? [...heads][0]! : null;
     this.d.db.updateRun(run.id, { head: reviewed });
     run.head = reviewed;
-    return this.land(run, state);
+    await this.land(run, state);
+    if (this.d.db.getRun(run.id)?.status === "checking") await this.endReading(run);
+  }
+
+  /**
+   * A reviewer whose verdict is in and that waits in the merge line: its session ends, so nothing it
+   * asks or does afterwards opens a card or holds its pull request; the run keeps its place in the line.
+   */
+  private async endReading(run: Run): Promise<void> {
+    await this.d.sessions.kill(run.session).catch(() => undefined);
+    if (!this.d.db.latestEvent(run.id, ["review.end"])) this.event(run, "shogun", "review.end", `${run.role} gave its verdict: its session ends, and the run keeps pull request #${run.pr}'s place in the merge line`);
+  }
+
+  /** An after-build run waiting in the merge line has given its verdict: what its session still says is not heard. */
+  private verdictIn(run: Run): boolean {
+    return run.status === "checking" && this.placeOfRun(run) === "after-build";
   }
 
   // ---- the merge line ----
@@ -4792,7 +4809,15 @@ export class RunManager {
         if (!run || !LIVE.includes(run.status)) continue;
       }
       // A reviewer waiting in the merge line has finished its turn: the line looks after it below.
-      if (run.status === "checking" && this.placeOfRun(run) === "after-build") continue;      const onList = sessions.get(run.session);
+      if (run.status === "checking" && this.placeOfRun(run) === "after-build") continue;
+      // One that left the line on a question asked after its verdict (a session older than `endReading`) goes back to its place in it.
+      if ((run.status === "waiting" || run.status === "idle") && this.placeOfRun(run) === "after-build" && this.d.db.latestEvent(run.id, ["merge.wait"])) {
+        this.closeCards(run, ["idle", "ask", "permission", "screen"], "dismissed", "its verdict is in: the run is back in the merge line");
+        this.setStatus(run, "checking");
+        await this.endReading(run);
+        continue;
+      }
+      const onList = sessions.get(run.session);
       // The list is the pass's first read, seconds old by now: a session started or restarted since (a launch, a resume) is not on it, so tmux is asked again before it is judged gone or dead.
       const session = !onList || onList.dead ? (await this.d.sessions.list()).get(run.session) : onList;
       if (!session || session.dead) {
@@ -5293,7 +5318,13 @@ export class RunManager {
         skipped++;
         this.event(run, by, "owner.note.skipped", `not typed into the session: it waits on a prompt`);
         continue;
-      }      try {
+      }
+      if (this.verdictIn(run)) {
+        skipped++;
+        this.event(run, by, "owner.note.skipped", `not typed into the session: its verdict is in and it waits in the merge line`);
+        continue;
+      }
+      try {
         await this.d.sessions.sendText(run.session, `NOTE FROM THE OWNER: ${note}`, this.agentOf(run.agent).typing);
         sent++;
         this.event(run, by, "owner.note.sent", `typed into the session: ${firstLine(note)}`.slice(0, 300));
