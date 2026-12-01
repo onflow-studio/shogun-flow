@@ -32,10 +32,11 @@ describe("Next's lists", () => {
     { pull: { on: true, target: 6, next: ["6", "5"], line: "" } },
   );
 
-  it("leaves out what is in motion, ranks Up next by the pull, and puts parked and held issues on Waiting", () => {
+  it("lists what is queued with what it is queued for, ranks Up next by the pull, puts parked and held issues on Waiting, and leaves the backlog and what an agent has in hand out", () => {
     const l = projectLists("acme/widgets", a, [park("10")]);
+    expect(l.queued.map((r) => [r.issue.id, r.to])).toEqual([["1", "build"], ["2", "plan"]]);
     expect(l.upNext.map((r) => r.issue.id)).toEqual(["6", "5"]);
-    expect(l.backlog.map((r) => r.issue.id)).toEqual(["7"]);
+    expect([...l.queued, ...l.upNext, ...l.waiting].map((r) => r.issue.id)).not.toContain("7");
     expect(l.waiting.map((r) => [r.issue.id, r.why])).toEqual([
       ["8", "held by “Blocked”"],
       ["10", "waiting until 27 Oct"],
@@ -43,12 +44,33 @@ describe("Next's lists", () => {
   });
 
   it("leaves out an issue already on Now, though the audit still calls it open, but not a merged one", () => {
-    const item = (issue: string) => ({ issue, title: "", url: "", run: null, role: null, pr: null, held: null }) as unknown as PipelineView["stages"][number]["items"][number];
-    const stage = (key: string, items: string[]) => ({ key, count: items.length, detail: "", state: "moving", items: items.map(item) }) as unknown as PipelineView["stages"][number];
+    const item = (issue: string, over: object = {}) => ({ issue, title: "", url: "", run: null, role: null, pr: null, held: null, ...over }) as unknown as PipelineView["stages"][number]["items"][number];
+    const stage = (key: string, items: Array<string | ReturnType<typeof item>>) => ({ key, count: items.length, detail: "", state: "moving", items: items.map((i) => (typeof i === "string" ? item(i) : i)) }) as unknown as PipelineView["stages"][number];
     const pipeline = { stages: [stage("ready", ["7"]), stage("building", ["6"]), stage("merged", ["5"])], merged: { day: 0, week: 0, auto: 0 } } as PipelineView;
-    const l = projectLists("acme/widgets", a, [park("10")], onNow(pipeline));
+    const l = projectLists("acme/widgets", a, [park("10")], pipeline);
     expect(l.upNext.map((r) => r.issue.id)).toEqual(["5"]);
-    expect(l.backlog).toEqual([]);
+    expect([...onNow(pipeline)].sort()).toEqual(["6", "7"]);
+  });
+
+  it("queues in the pipeline's order, saying what holds each beyond a free place; a planner at work is Now's", () => {
+    const item = (issue: string, over: object = {}) => ({ issue, title: `Sample issue ${issue}`, url: "", run: null, role: null, pr: null, held: null, ...over }) as unknown as PipelineView["stages"][number]["items"][number];
+    const stage = (key: string, items: Array<ReturnType<typeof item>>) => ({ key, count: items.length, detail: "", state: "moving", items }) as unknown as PipelineView["stages"][number];
+    const b = audit([issue("1", "ready"), issue("2", "plan"), issue("3", "plan"), issue("4", "ready"), issue("5", "ready")]);
+    const pipeline = {
+      stages: [
+        stage("waiting", [item("4", { held: "waits for #9" }), item("1", { held: "the cap of 3 is reached" })]),
+        stage("planning", [item("3", { run: "r3", role: "planner" }), item("2", { held: "to plan once a place is free" })]),
+      ],
+      merged: { day: 0, week: 0, auto: 0 },
+    } as PipelineView;
+    const l = projectLists("acme/widgets", b, [], pipeline);
+    expect(l.queued.map((r) => [r.issue.id, r.to, r.why])).toEqual([
+      ["4", "build", "waits for #9"],
+      ["1", "build", undefined],
+      ["2", "plan", "to plan once a place is free"],
+      ["5", "build", undefined],
+    ]);
+    expect(onNow(pipeline).has("3")).toBe(true);
   });
 
   it("ranks by the audit's own next issues where the tracker has no pull", () => {
@@ -65,9 +87,9 @@ describe("Next's lists", () => {
     expect(matches(issue("ENG-4", "open"), "eng-4")).toBe(true);
     expect(matches(issue("12", "open", { title: "Retry the charge" }), "charge")).toBe(true);
     expect(matches(issue("12", "open"), "export")).toBe(false);
-    const both = nextLists(["acme/gadgets", "acme/widgets"], { "acme/widgets": a, "acme/gadgets": audit([issue("40", "open", { title: "Document the API" })]) }, {}, "");
-    expect(both.backlog.map((r) => `${r.project} ${r.issue.id}`)).toEqual(["acme/gadgets 40", "acme/widgets 7", "acme/widgets 10"]);
-    expect(nextLists(["acme/widgets"], { "acme/widgets": a }, {}, "#10").backlog.map((r) => r.issue.id)).toEqual(["10"]);
+    const both = nextLists(["acme/gadgets", "acme/widgets"], { "acme/widgets": a, "acme/gadgets": audit([issue("40", "open", { title: "Document the API" }), issue("41", "ready")]) }, {}, "");
+    expect(both.queued.map((r) => `${r.project} ${r.issue.id}`)).toEqual(["acme/gadgets 41", "acme/widgets 1", "acme/widgets 2"]);
+    expect(nextLists(["acme/widgets"], { "acme/widgets": a }, {}, "#2").queued.map((r) => r.issue.id)).toEqual(["2"]);
   });
 
   it("groups rows by project, cut to five with how many more", () => {

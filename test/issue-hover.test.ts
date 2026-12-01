@@ -50,6 +50,6 @@ describe("where an issue stands on its card", () => {
     expect(hoverStatus(card({ line }), [])).toEqual({ name: "Review", hue: "var(--color-stage-reviewing)", extra: "waiting on checks" });
     const run = { project: "acme/widgets", issue: "12", role: "ci-fixer", status: "working" } as Run;
     expect(hoverStatus(card({ line }), [run]).extra).toBe("ci fixer on it");
-    expect(hoverStatus(card({ line: { ...line, stage: "waiting" } }), []).name).toBe("Ready");
+    expect(hoverStatus(card({ line: { ...line, stage: "waiting" } }), []).name).toBe("Queued");
   });
 });

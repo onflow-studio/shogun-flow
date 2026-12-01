@@ -159,7 +159,7 @@ describe("reordering on the board", () => {
     const { el, done } = await mount("#/p/acme/gadgets/merge");
     const nav = el.querySelector("nav[aria-label=menu]")!;
     // The places: the board views, then Jarvis and Setup at the foot; a project's old page lights Setup.
-    expect([...nav.querySelectorAll(".nav-place .label")].map((a) => a.textContent)).toEqual(["Inbox", "Human Inbox", "Plan", "Next", "Now", "Done", "Jarvis", "Setup"]);
+    expect([...nav.querySelectorAll(".nav-place .label")].map((a) => a.textContent)).toEqual(["Inbox", "Human Inbox", "Backlog", "Next", "Now", "Done", "Jarvis", "Setup"]);
     expect(nav.querySelector("a.nav-place[aria-current=page]")!.getAttribute("href")).toBe("#/p/acme/gadgets/settings");
     // All projects, then every project once, the picked one current; picking another keeps the page.
     const projects = [...nav.querySelectorAll<HTMLAnchorElement>("a.nav-project")];

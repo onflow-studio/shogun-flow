@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import type { AuditIssue } from "../src/audit.ts";
 import type { HrView } from "../src/core/hr.ts";
 import type { IssueProposal, Move } from "../src/core/proposals.ts";
-import { type PlanCard, type PlanInput, planView } from "../src/plan.ts";
+import { foldChanges, type PlanCard, type PlanInput, planView } from "../src/plan.ts";
 import { CurrentCard, DecidedCard, Intro, Summary } from "../src/web/PlanView.tsx";
 
 const chat: HrView = { status: "none", messages: [], attach: null, quietSince: null };
@@ -96,7 +96,7 @@ describe("the Plan cards (pure render)", () => {
     const doc = dom(renderToStaticMarkup(h(CurrentCard, { card: card({ rec: "build" }), last: false, busy: false, onDecide: () => {}, onOverflow: () => {} })));
     expect(doc.querySelector("[data-plan-card='58']")).toBeTruthy();
     const acts = [...doc.querySelectorAll(".plan-act")].map((b) => b.textContent);
-    expect(acts.some((t) => t?.includes("Plan first"))).toBe(true);
+    expect(acts.some((t) => t?.includes("Write up first"))).toBe(true);
     expect(acts.some((t) => t?.includes("Build now"))).toBe(true);
     expect(acts.some((t) => t?.includes("Not yet"))).toBe(true);
     const rec = doc.querySelector(".plan-act.rec");
@@ -108,7 +108,7 @@ describe("the Plan cards (pure render)", () => {
   it("collapses a decided card to its verdict, with a Continue button while it is the gate", () => {
     const gated = dom(renderToStaticMarkup(h(DecidedCard, { d: { card: card(), move: "plan" }, last: false, gate: true, onContinue: () => {} })));
     expect(gated.querySelector(".plan-card.done")).toBeTruthy();
-    expect(gated.querySelector(".into.plan")?.textContent).toBe("into planning");
+    expect(gated.querySelector(".into.plan")?.textContent).toBe("queued to be written up");
     expect(gated.querySelector(".plan-continue")?.textContent).toContain("Continue");
     const last = dom(renderToStaticMarkup(h(DecidedCard, { d: { card: card(), move: "build" }, last: true, gate: true, onContinue: () => {} })));
     expect(last.querySelector(".plan-continue")?.textContent).toContain("See the summary");
@@ -144,10 +144,20 @@ describe("the Plan cards (pure render)", () => {
   });
 
   it("tallies the batch in the summary, leaving out the moves nobody used", () => {
-    const doc = dom(renderToStaticMarkup(h(Summary, { tally: { build: 3, plan: 1, later: 0 } })));
+    const doc = dom(renderToStaticMarkup(h(Summary, { tally: { build: 3, plan: 1, later: 0, done: 0, human: 0 } })));
     const rows = [...doc.querySelectorAll(".rows div")].map((d) => d.textContent);
-    expect(rows.some((t) => t?.includes("3") && t?.includes("building"))).toBe(true);
-    expect(rows.some((t) => t?.includes("plan first"))).toBe(true);
+    expect(rows.some((t) => t?.includes("3") && t?.includes("queued to build"))).toBe(true);
+    expect(rows.some((t) => t?.includes("written up first"))).toBe(true);
     expect(rows.some((t) => t?.includes("set aside"))).toBe(false);
+  });
+});
+
+describe("the conversation's bookkeeping", () => {
+  it("folds three or more change lines in a row into one, and leaves the talk as it is", () => {
+    const m = (id: number, who: string, text = "x") => ({ id, who, text, ts: 0, choices: [], status: null }) as never;
+    const items = foldChanges([m(1, "owner"), m(2, "pm"), m(3, "change"), m(4, "change"), m(5, "owner"), m(6, "change"), m(7, "change"), m(8, "change"), m(9, "change"), m(10, "note")]);
+    expect(items.map((i) => (i.kind === "changes" ? `changes ${i.lines.length}` : `line ${i.message.id}`))).toEqual(["line 1", "line 2", "line 3", "line 4", "line 5", "changes 4", "line 10"]);
+    expect(foldChanges([m(1, "change"), m(2, "change"), m(3, "change")]).map((i) => i.kind)).toEqual(["changes"]);
+    expect(foldChanges([])).toEqual([]);
   });
 });

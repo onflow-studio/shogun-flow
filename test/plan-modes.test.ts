@@ -160,7 +160,7 @@ describe("the Plan page", () => {
     expect(el.querySelector("[data-plan-card]")).toBeNull();
     const ended = el.querySelector("[data-summary='ended']")!;
     expect(ended.textContent).toContain("Session ended");
-    expect(ended.textContent).toContain("into building now");
+    expect(ended.textContent).toContain("queued to build");
     expect(button("Sort the backlog")!.textContent).toBe("Sort the backlog (1)");
   });
 

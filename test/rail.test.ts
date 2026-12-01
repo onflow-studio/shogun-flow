@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { dragWidth, filterProjects, moveTeam, railOrder, stepInRail, teamFirst, parseWidth, RAIL_DEFAULT, RAIL_MAX, RAIL_MIN, railNames, railPx, selectorLine, stepProject, stepWidth, switchTarget, pickTarget, projectDot, railCountOf, setupHref, splitByCount, splitProjects } from "../src/web/rail.ts";
+import { dragWidth, filterProjects, moveTeam, railOrder, stepInRail, teamFirst, parseWidth, RAIL_DEFAULT, RAIL_MAX, RAIL_MIN, railNames, railPx, selectorLine, stepProject, stepWidth, switchTarget, pickTarget, projectDot, railCountOf, railTeams, setupHref, splitByCount, splitProjects } from "../src/web/rail.ts";
 import { boardHref, parseRoute } from "../src/web/route.ts";
 import type { Overview } from "../src/web/api.ts";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { Nav, projectSignals } from "../src/web/Shell.tsx";
+import { backlogOf, setBacklogCount } from "../src/web/backlog-counts.ts";
 
 describe("the rail's project selector", () => {
   it("names a project by its repository, keeping the owner where two share a name", () => {
@@ -149,7 +150,7 @@ describe("the navigation's two columns", () => {
     expect(railCountOf("tasks")).toBe("tasks");
     expect(railCountOf("inbox")).toBe("needs");
     expect(railCountOf("now")).toBe("live");
-    expect(railCountOf("plan")).toBeNull();
+    expect(railCountOf("plan")).toBe("backlog");
     expect(railCountOf("done")).toBeNull();
   });
 
@@ -158,6 +159,59 @@ describe("the navigation's two columns", () => {
     const split = splitByCount(["acme/widgets", "acme/gadgets", "acme/tools", "acme/labs", "acme/new"], (p) => tasks[p] ?? 0);
     expect(split).toEqual({ holds: ["acme/tools", "acme/widgets", "acme/labs"], none: ["acme/gadgets", "acme/new"] });
     expect(splitByCount([], () => 3)).toEqual({ holds: [], none: [] });
+  });
+
+  it("groups the column by team once a project is in one, the ones in no team last and the quiet ones muted", () => {
+    const projects = ["acme/widgets", "acme/gadgets", "acme/tools", "acme/labs"];
+    const team: Record<string, string | null> = { "acme/widgets": "Acme", "acme/gadgets": null, "acme/tools": "Tools", "acme/labs": "Acme" };
+    expect(railTeams(projects, () => null)).toBeNull();
+    expect(railTeams(projects, (p) => team[p] ?? null)).toEqual([
+      { name: "Acme", projects: ["acme/widgets", "acme/labs"] },
+      { name: "Tools", projects: ["acme/tools"] },
+      { name: null, projects: ["acme/gadgets"] },
+    ]);
+    const overview = {
+      projects: projects.map((project) => ({ project, started: true, team: team[project] })),
+      cards: [{ project: "acme/tools", kind: "task" }, { project: "acme/widgets", kind: "ask" }],
+      runs: [],
+    } as unknown as Overview;
+    const nav = (view: "tasks" | "now") => renderToStaticMarkup(createElement(Nav, { view, id: null, project: null, projects, overview, folded: false, onFold: () => {} }));
+    const now = nav("now");
+    for (const gone of [">Questions<", ">Active<", ">Quiet<"]) expect(now).not.toContain(gone);
+    const at = (html: string, text: string) => html.indexOf(text);
+    expect(at(now, ">Acme<")).toBeLessThan(at(now, 'data-project="acme/widgets"'));
+    expect(at(now, 'data-project="acme/widgets"')).toBeLessThan(at(now, 'data-project="acme/labs"'));
+    expect(at(now, 'data-project="acme/labs"')).toBeLessThan(at(now, ">Tools<"));
+    expect(at(now, ">Tools<")).toBeLessThan(at(now, ">Other<"));
+    expect(at(now, ">Other<")).toBeLessThan(at(now, 'data-project="acme/gadgets"'));
+    expect(now).toContain('<li class="nav-none"><a href="#/now?project=acme/labs"');
+    expect(now).not.toContain('<li class="nav-none"><a href="#/now?project=acme/widgets"');
+    const tasks = nav("tasks");
+    expect(tasks).not.toContain(">No tasks<");
+    expect(tasks).toContain(">Acme<");
+    expect(tasks).toContain('aria-label="1 your tasks"');
+  });
+
+  it("counts each project's issues to sort in the column while Backlog is open, and nowhere else", () => {
+    expect(backlogOf({ issues: [{ state: "open" }, { state: "open" }, { state: "ready" }, { state: "next" }, { state: "skipped" }] } as never)).toBe(2);
+    const projects = ["acme/widgets", "acme/gadgets"];
+    const overview = { projects: projects.map((project) => ({ project, started: true, team: "Acme" })), cards: [], runs: [] } as unknown as Overview;
+    setBacklogCount("acme/widgets", 11);
+    setBacklogCount("acme/gadgets", 0);
+    const nav = (view: "plan" | "next") => renderToStaticMarkup(createElement(Nav, { view, id: null, project: null, projects, overview, folded: false, onFold: () => {} }));
+    expect(nav("plan")).toContain('aria-label="11 to sort">11</span>');
+    expect(nav("plan")).not.toContain('aria-label="0 to sort"');
+    expect(nav("plan")).toContain('<li class="nav-none"><a href="#/plan?project=acme/gadgets"');
+    expect(nav("plan")).not.toContain('<li class="nav-none"><a href="#/plan?project=acme/widgets"');
+    expect(nav("next")).not.toContain("to sort");
+  });
+
+  it("gives each menu column an edge to resize it, the places' only while unfolded", () => {
+    const nav = (folded: boolean) => renderToStaticMarkup(createElement(Nav, { view: "now", id: null, project: null, projects: ["acme/widgets"], overview: null, folded, onFold: () => {} }));
+    expect(nav(false)).toContain('aria-label="resize the menu"');
+    expect(nav(false)).toContain('aria-label="resize the projects column"');
+    expect(nav(true)).not.toContain('aria-label="resize the menu"');
+    expect(nav(true)).toContain('aria-label="resize the projects column"');
   });
 
   it("shows on the Human Inbox where the tasks are, and keeps the agents' groups on the other pages", () => {

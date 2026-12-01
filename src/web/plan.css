@@ -505,7 +505,8 @@
 
 /* the reference pane: the issue in focus, always visible on desktop */
 .plan-ref {
-  flex: 0 0 var(--ref-w, 380px);
+  position: relative;
+  flex: 0 0 min(var(--ref-w, 520px), 50%);
   align-self: stretch;
   height: 100%;
   border-left: 1px solid var(--color-border);
@@ -606,4 +607,277 @@
   .plan-pile .plan-bar {
     display: none;
   }
+}
+
+/* the backlog as a list under the sort action: one row per issue nobody decided on */
+.plan-list {
+  margin: 4px 0 0 42px;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--color-border);
+}
+.plan-list-row {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+  padding: 8px 4px;
+  border-bottom: 1px solid var(--color-border);
+  font-size: var(--text-13);
+  min-width: 0;
+}
+.plan-list-row .ref {
+  flex: none;
+  min-width: 44px;
+  color: var(--color-muted);
+  font-size: var(--text-12);
+}
+.plan-list-row .t {
+  flex: 1;
+  min-width: 0;
+  font: inherit;
+  text-align: left;
+  color: var(--color-text);
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.plan-list-row .t:hover {
+  color: var(--color-accent);
+}
+.plan-list-row .t:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+.plan-list-row .rec {
+  flex: none;
+  color: var(--color-muted);
+  font-size: var(--text-12);
+  white-space: nowrap;
+}
+@media (max-width: 760px) {
+  .plan-list {
+    margin-left: 0;
+  }
+  .plan-list-row {
+    flex-wrap: wrap;
+  }
+  .plan-list-row .t {
+    flex-basis: 100%;
+    order: 1;
+    white-space: normal;
+  }
+}
+
+/* Talk: the backlog is the page, the product manager's conversation a panel at its right */
+.plan-chat {
+  position: relative;
+  flex: 0 0 min(var(--chat-w, 440px), 45%);
+  align-self: stretch;
+  height: 100%;
+  min-width: 0;
+  border-left: 1px solid var(--color-border);
+  background: var(--color-header);
+  display: flex;
+  flex-direction: column;
+}
+.plan-chat-head {
+  flex: none;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 18px 20px 0;
+}
+.plan-clear {
+  font: inherit;
+  font-size: var(--text-12);
+  color: var(--color-muted);
+  background: none;
+  border: 0;
+  padding: 0;
+  cursor: pointer;
+}
+.plan-clear:hover:not(:disabled) {
+  color: var(--color-text);
+}
+.plan-clear[data-clear-chat="armed"] {
+  color: var(--color-warning);
+}
+.plan-clear:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+.plan-chat-lines {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  padding: 14px 20px 8px;
+}
+.plan-chat-none {
+  margin: 0;
+  color: var(--color-muted);
+  font-size: var(--text-13);
+  line-height: 1.5;
+}
+.plan-chat .plan-composer {
+  position: static;
+  flex: none;
+  max-width: none;
+  padding: 10px 20px 16px;
+  background: none;
+}
+/* in the panel the lines take its width: the mono `pm›` narrower, nothing indented under it */
+.plan-chat .plan-pm .who {
+  width: 24px;
+}
+/* Narrow: the conversation goes under the backlog, the page scrolling as one. */
+@media (max-width: 1100px) {
+  .plan-split[data-plan-mode="talk"] {
+    flex-direction: column;
+    align-items: stretch;
+    height: auto;
+    min-height: 100%;
+  }
+  .plan-split[data-plan-mode="talk"] .plan-main {
+    height: auto;
+    flex: none;
+  }
+  .plan-split[data-plan-mode="talk"] .plan-convo {
+    overflow: visible;
+  }
+  .plan-chat {
+    flex: none;
+    height: auto;
+    border-left: 0;
+    border-top: 1px solid var(--color-border);
+  }
+  .plan-chat-lines {
+    overflow: visible;
+    max-height: none;
+  }
+}
+
+/* the issue's whole description, as markdown: read to decide, so in the text colour at a reading size */
+.plan-detail-full {
+  color: var(--color-text);
+  font-size: var(--text-14, 14px);
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+/* beside a wide issue pane the page's column gets narrow: the title stays whole, and the search steps aside */
+.plan-main {
+  container-type: inline-size;
+}
+.plan-main > .page-header h1 {
+  flex: none;
+}
+@container (max-width: 620px) {
+  .plan-main > .page-header .search-box,
+  .plan-main > .page-header .plan-bar {
+    display: none;
+  }
+}
+
+/* the two moves that take an issue off the agents' hands (already done, my task): after a gap, quieter */
+.plan-act.mine {
+  color: var(--color-muted);
+}
+.plan-act[data-move="done"] {
+  margin-left: 10px;
+}
+.plan-verdict .into.done,
+.plan-summary .n.done {
+  color: var(--color-stage-merged, var(--color-muted));
+}
+.plan-verdict .into.human,
+.plan-summary .n.human {
+  color: var(--color-signal);
+}
+
+/* the two kinds of open issue, each under its own heading: the agents' backlog, and the owner's own tasks */
+.plan-mine-head {
+  margin: 10px 0 -6px 42px;
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  font-size: var(--text-13);
+}
+.plan-mine-head .t {
+  font-weight: 600;
+}
+.plan-mine-head .c,
+.plan-mine-head .hint {
+  color: var(--color-muted);
+  font-size: var(--text-12);
+}
+.plan-mine-head a {
+  margin-left: auto;
+  color: var(--color-accent);
+  font-size: var(--text-12);
+  text-decoration: none;
+}
+.plan-mine-head a:hover {
+  text-decoration: underline;
+}
+.plan-list-row a.t {
+  text-decoration: none;
+}
+.plan-list-row .rec.human {
+  color: var(--color-signal);
+}
+@media (max-width: 900px) {
+  .plan-mine-head {
+    margin-left: 0;
+  }
+}
+
+/* a run of moves made on the board, folded into one quiet line of the conversation */
+.plan-changes {
+  display: block;
+  flex: none;
+}
+.plan-changes > summary {
+  display: flex;
+  gap: 12px;
+  cursor: pointer;
+  list-style: none;
+  color: var(--color-muted);
+  font-size: var(--text-13);
+}
+.plan-changes > summary::-webkit-details-marker {
+  display: none;
+}
+.plan-changes > summary .who {
+  flex: none;
+  width: 24px;
+  color: var(--color-dim);
+  font-size: var(--text-12);
+}
+.plan-changes > summary .body::after {
+  content: " · show";
+  color: var(--color-dim);
+}
+.plan-changes[open] > summary .body::after {
+  content: " · hide";
+}
+.plan-changes > summary:hover .body {
+  color: var(--color-text);
+}
+.plan-changes > ul {
+  margin: 8px 0 0 36px;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--color-muted);
+  font-size: var(--text-12);
 }

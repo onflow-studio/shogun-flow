@@ -1,5 +1,5 @@
-// Now (SPEC "Now"): what's going on, as a board of issues in five columns, Planning · Ready · Building · Review ·
-// To merge, from each project's pipeline and the overview's live runs and open cards. The rules are in `now.ts`;
+// Now (SPEC "Now"): what's going on, as a board of the issues an agent has in hand, in four columns, Writing up ·
+// Building · Review · To merge, from each project's pipeline and the overview's live runs and open cards. The rules are in `now.ts`;
 // a click opens the read-only issue panel (`IssuePanel.tsx`).
 
 import "./now.css";
@@ -8,7 +8,7 @@ import { get, type PipelineView } from "./api.ts";
 import { IssueCard, RoleChip, splitArea, StateLine } from "./cards.tsx";
 import { IssuePanel } from "./IssuePanel.tsx";
 import { IssueRef, learnIssues, RefText } from "./IssueHover.tsx";
-import { capNote, groups, type NowCard, type NowColumn, nowBoard, pulseOf, SHOW } from "./now.ts";
+import { groups, type NowCard, type NowColumn, nowBoard, pulseOf, SHOW } from "./now.ts";
 import { boardHref } from "./route.ts";
 import { type BoardViewProps, PageHeader } from "./Shell.tsx";
 
@@ -165,7 +165,6 @@ export function NowView({ project, projects, overview, id, search, tick, onError
   const rows = useMemo(() => scope.flatMap((p) => (pipelines.has(p) ? [{ project: p, view: pipelines.get(p)! }] : [])), [scope, pipelines]);
   const columns = useMemo(() => nowBoard({ pipelines: rows, runs, cards, query: search.query }), [rows, runs, cards, search.query]);
   const pulse = pulseOf(project, runs, cards, rows);
-  const cap = capNote(project ? overview?.projects.find((r) => r.project === project)?.maxAgents : overview?.maxAgents);
 
   useEffect(() => {
     for (const { project: p, view } of rows) learnIssues(p, view.stages.flatMap((s) => s.items.map((x) => x.issue)));
@@ -193,7 +192,7 @@ export function NowView({ project, projects, overview, id, search, tick, onError
       <PageHeader title="Now" search={search} right={<Pulse {...pulse} done={done} className="in-head" />} />
       <div className="board-body now-body">
         <Pulse {...pulse} done={done} className="in-body" />
-        {nothing && <p className="now-nothing">{search.query.trim() ? `Nothing on the board matches “${search.query.trim()}”.` : "Nothing in motion. Issues show here once they are queued; Next has what is lined up."}</p>}
+        {nothing && <p className="now-nothing">{search.query.trim() ? `Nothing on the board matches “${search.query.trim()}”.` : "Nothing in motion. Issues show here once an agent starts on them; Next has what is queued."}</p>}
         <div className="now-wrap">
           <div className="now-board" style={{ "--now-cols": grid } as CSSProperties}>
             {columns.map((col) => (
@@ -212,7 +211,7 @@ export function NowView({ project, projects, overview, id, search, tick, onError
                 }
                 selected={selected}
                 onOpen={openCard}
-                note={col.key === "waiting" ? cap : null}
+                note={null}
               />
             ))}
           </div>

@@ -19,6 +19,7 @@
     "permissions": "auto",
     "envFile": null,
     "hosts": [],
+    "localStack": false,
     "mcpServers": {}
   },
   "workspace": {
@@ -26,7 +27,8 @@
     "baseBranch": null
   },
   "codeHost": {
-    "deployWorkflow": null
+    "deployWorkflow": null,
+    "deployStatus": null
   },
   "dispatch": {
     "maxAgents": 3,
@@ -44,6 +46,9 @@
     "off": [],
     "on": []
   },
+  "review": {
+    "rounds": 2
+  },
   "notify": {
     "ntfy": {
       "enabled": true
@@ -52,12 +57,16 @@
   "merge": {
     "auto": true,
     "method": "squash",
-    "allowSetup": []
+    "allowSetup": [
+      "CLAUDE.md",
+      "**/CLAUDE.md"
+    ]
   },
   "tiers": {
     "low": {
       "claude": {
         "model": "claude-sonnet-5-5",
+        "bedrockModel": "global.anthropic.claude-sonnet-5-5",
         "effort": "medium"
       },
       "codex": {
@@ -69,6 +78,7 @@
     "medium": {
       "claude": {
         "model": "claude-opus-5-5",
+        "bedrockModel": "global.anthropic.claude-sonnet-5-5",
         "effort": "high"
       },
       "codex": {
@@ -80,6 +90,7 @@
     "high": {
       "claude": {
         "model": "claude-opus-5-5",
+        "bedrockModel": "global.anthropic.claude-opus-5-5",
         "effort": "xhigh"
       },
       "codex": {
@@ -91,6 +102,7 @@
     "xhigh": {
       "claude": {
         "model": "claude-opus-5-5",
+        "bedrockModel": "global.anthropic.claude-opus-5-5",
         "effort": "max"
       },
       "codex": {
