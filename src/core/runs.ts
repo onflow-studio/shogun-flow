@@ -3605,6 +3605,23 @@ export class RunManager {
   }
 
   /**
+   * The changes the last round of review asked for on a pull request, in the words the first round's
+   * builder is given: each reader that asked since the last builder pushed, with its reason and findings.
+   */
+  private lastFindings(pr: number): string[] {
+    const runs = this.d.db.prRuns(this.d.project, pr);
+    let from = 0;
+    runs.forEach((r, i) => {
+      if (this.placeOfRun(r) === "build") from = i + 1;
+    });
+    // The reader that handed the pull request over with changes left ends `ready`: its last message says what it asked.
+    return runs.slice(from).flatMap((r) => {
+      const v = this.placeOfRun(r) === "after-build" ? classifyReview(r.last_message ?? "") : null;
+      return v?.kind === "changes" ? [`The ${r.role} role read pull request #${pr} and asks for changes: ${v.reason}\n\nIts findings:\n\n${(r.last_message ?? "").trim()}`] : [];
+    });
+  }
+
+  /**
    * The owner answered a hand-over's report card (`REPORT_CHOICES`, or words: `parseReportAnswer`).
    * `back` starts a builder on the pull request's branch, with the owner's words as its note;
    * `reread` has the after-build roles read the pull request as it is now (a new round, so what they
@@ -3646,9 +3663,13 @@ export class RunManager {
     try {
       for (const action of actions) {
         if (action === "back") {
-          const note = typed
-            ? `The owner read pull request #${pr}'s report and answered: ${asked}\n\nThe pull request is already open on this branch, and its review is on it (\`gh pr view ${pr} --comments\`). Do what the owner asks, push, wait for the checks, then end with READY PR ${pr}.`
-            : `The owner sent pull request #${pr} back to a builder from its report card. It is already open on this branch, and its review is on it (\`gh pr view ${pr} --comments\`). Read it, fix what is wrong, push, wait for the checks, then end with READY PR ${pr}.`;
+          const findings = this.lastFindings(pr);
+          const note = [
+            ...findings,
+            typed
+              ? `The owner read pull request #${pr}'s report and answered: ${asked}\n\nThe pull request is already open on this branch, and its review is on it (\`gh pr view ${pr} --comments\`). Do what the owner asks, push, wait for the checks, then end with READY PR ${pr}.`
+              : `The owner sent pull request #${pr} back to a builder from its report card. It is already open on this branch, and its review is on it (\`gh pr view ${pr} --comments\`). ${findings.length ? "Fix what the review asks" : "Read it, fix what is wrong"}, push, wait for the checks, then end with READY PR ${pr}.`,
+          ].join("\n\n");
           const builder = await this.launch(await this.issueOf(run), builderRole!.name, by, { branch: run.branch, pr, note });
           this.event(run, by, "report.back", `pull request #${pr} goes back to a builder${typed ? `: ${firstLine(asked)}` : ""} · run ${builder.id}`.slice(0, 300));
           done.push("sent back to a builder");

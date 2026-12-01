@@ -2219,6 +2219,15 @@ describe("a review", () => {
     expect(card!.question).toContain("pull request #41 is ready, the reviewer asks for changes: make the test assert the body; review rounds used up (1 of 1)");
     expect(card!.detail).toContain("The test is there but asserts nothing.");
     expect(db.prRuns("acme/widgets", 41).map((r) => [r.role, r.outcome])).toEqual([["builder", "review"], ["reviewer", "changes"], ["builder", "review"], ["reviewer", "ready"]]);
+
+    // Sent back from the report card, the builder is given the last round's findings, as the first round's builder was.
+    await runs.answer(card!.id, { option: 0 });
+    const [third] = db.liveRuns();
+    expect(third).toMatchObject({ role: "builder", pr: 41 });
+    expect(prompt(third!.id)).toContain("The reviewer role read pull request #41 and asks for changes: make the test assert the body");
+    expect(prompt(third!.id)).toContain("The test is there but asserts nothing.");
+    expect(prompt(third!.id)).not.toContain("add a test for GET /health");
+    expect(prompt(third!.id)).toContain("Fix what the review asks");
   });
 
   it("verifies a builder's existing pull request after DONE instead of releasing the issue", async () => {
