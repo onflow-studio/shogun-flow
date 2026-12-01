@@ -21,7 +21,7 @@ permissions:
 
 jobs:
   pack:
-    runs-on: onflow
+    runs-on: [self-hosted, onflow-linux]
     timeout-minutes: 10
     outputs:
       version: ${{ steps.version.outputs.version }}
@@ -91,7 +91,7 @@ jobs:
   release:
     needs: [pack, clean-install]
     if: startsWith(github.ref, 'refs/tags/')
-    runs-on: onflow
+    runs-on: [self-hosted, onflow-linux]
     timeout-minutes: 10
     permissions:
       contents: write
@@ -113,7 +113,7 @@ jobs:
   from-release:
     needs: release
     if: ${{ !github.event.repository.private }}
-    runs-on: onflow
+    runs-on: [self-hosted, onflow-linux]
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4

@@ -1,7 +1,7 @@
 name: session
 
 # One real run on a fixture repository, through the run manager as the daemon wires it, on the
-# org's own runner (scripts/session-check.ts): the launch.sh and settings.json it writes are checked
+# org's ci-flow runner (scripts/session-check.ts): the launch.sh and settings.json it writes are checked
 # against what test/session-loads.test.ts expects of files made from code, and the launch script
 # runs headless against no API, so shogun-flow's hooks must reach the run's spool and the worktree's
 # own must not run. On a pull request that touches what a session is made of.
@@ -22,7 +22,7 @@ concurrency:
 
 jobs:
   session:
-    runs-on: onflow
+    runs-on: [self-hosted, onflow-linux]
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
@@ -34,4 +34,6 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm session:check --launch
+      # The files only: the headless launch needs Claude Code's sandbox, which bubblewrap cannot
+      # make inside the runner's container. `pnpm session:check --launch` runs it where it can.
+      - run: pnpm session:check

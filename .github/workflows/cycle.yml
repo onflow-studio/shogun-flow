@@ -23,7 +23,7 @@ concurrency:
 
 jobs:
   cycle:
-    runs-on: onflow
+    runs-on: [self-hosted, onflow-linux]
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
@@ -36,4 +36,10 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
-      - run: pnpm cycle --minutes "${{ inputs.minutes || '4' }}"
+      # Playwright's headless shell and the libraries it needs: the runner image has neither.
+      # Retried: an Ubuntu mirror mid-sync fails apt now and then.
+      - run: for i in 1 2 3; do npx -y playwright@1.55.0 install --with-deps chromium-headless-shell && exit 0; sleep 30; done; exit 1
+        env:
+          DEBIAN_FRONTEND: noninteractive
+      # One process with no sandbox of its own: the runner's container gives Chromium none.
+      - run: pnpm cycle --minutes "${{ inputs.minutes || '4' }}" --single-process

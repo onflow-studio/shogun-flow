@@ -31,8 +31,11 @@ function findChrome(): string {
     const shells = readdirSync(cache).filter((d) => d.startsWith("chromium_headless_shell-")).sort().reverse();
     for (const d of shells) {
       for (const sub of readdirSync(join(cache, d))) {
-        const bin = join(cache, d, sub, "chrome-headless-shell");
-        if (existsSync(bin)) return bin;
+        // `chrome-headless-shell` on macOS and newer builds, `headless_shell` on Linux in older ones.
+        for (const name of ["chrome-headless-shell", "headless_shell"]) {
+          const bin = join(cache, d, sub, name);
+          if (existsSync(bin)) return bin;
+        }
       }
     }
   }
