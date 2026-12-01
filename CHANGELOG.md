@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0 (unreleased)
+## 0.1.0 (2026-12-01)
 
 The first release: a local control plane for coding agents. Issues marked ready become pull requests, and every question an agent has lands in one inbox.
 

@@ -4,7 +4,7 @@ Command an army of coding agents from one inbox.
 
 Shogun Flow turns ready issues into pull requests. It starts one coding agent per issue, each in its own git worktree, watches them work, and brings every question they have to a single inbox. You are the shogun: you give the orders and answer what only you can answer. The ninjas do the rest.
 
-Status: early. It runs from source; it is not on npm yet.
+Status: early. On npm since 0.1.0.
 
 ## What it does
 
@@ -27,17 +27,14 @@ Sessions live in tmux, so closing the board or restarting the daemon never stops
 macOS or Linux (WSL on Windows).
 
 - Node 22.13 or newer, `git`, `tmux`
-- [pnpm](https://pnpm.io), while shogun-flow runs from source (`npm install -g pnpm`, then `pnpm setup` once and open a new terminal, so `pnpm link --global` has a folder on your `PATH`)
+- [pnpm](https://pnpm.io), only to run it from source (`npm install -g pnpm`, then `pnpm setup` once and open a new terminal, so `pnpm link --global` has a folder on your `PATH`)
 - [GitHub CLI](https://cli.github.com), logged in (`gh auth login`). There is no token to create: Shogun Flow acts as whoever `gh` is logged in as.
 - [Claude Code](https://claude.com/claude-code), logged in, or OpenAI's [Codex CLI](https://github.com/openai/codex), logged in (see [Agents](#agents))
 - A repository on GitHub with issues turned on
 
-On a Mac with [Homebrew](https://brew.sh): `brew install node git tmux gh pnpm`, then `pnpm setup` and a new terminal.
+On a Mac with [Homebrew](https://brew.sh): `brew install node git tmux gh`.
 
 ## Start
-
-<!--
-Once shogun-flow is on npm, this replaces the clone and the link below:
 
 Inside the repository you want it to work on:
 
@@ -51,29 +48,15 @@ Or install it once, and run `shogun-flow` from then on:
 npm install -g shogun-flow
 shogun-flow
 ```
--->
 
-From source:
+From source instead (with pnpm):
 
 ```
 git clone https://github.com/onflow-studio/shogun-flow
 cd shogun-flow && pnpm install && pnpm build && pnpm link --global
 ```
 
-<!--
-Once a release is published (a version tag attaches the packed package to a GitHub release), this
-leads, above the source install: one line installs it, with Node 22.13 or later and no pnpm:
-
-```
-npm install -g https://github.com/onflow-studio/shogun-flow/releases/latest/download/shogun-flow.tgz
-```
--->
-
-Then, inside the repository you want it to work on (not the shogun-flow clone):
-
-```
-shogun-flow
-```
+Then run `shogun-flow` inside the repository you want it to work on (not the shogun-flow clone).
 
 The first time it:
 
@@ -95,16 +78,13 @@ Everything else (issues from Linear and its key, the labels that keep an issue f
 
 ## Upgrade
 
-Inside the shogun-flow clone, pull and build again:
+Installed from npm:
 
 ```
-git pull && pnpm install && pnpm build
+npm install -g shogun-flow@latest
 ```
 
-<!--
-Once a release is published, this follows: installed from a release, run its `npm install -g` line again
-(once it is on npm: `npm install -g shogun-flow@latest`).
--->
+`npx shogun-flow@latest` runs the newest one without installing it. From source, inside the clone: `git pull && pnpm install && pnpm build`.
 
 Then restart the daemon so it runs the new build:
 
@@ -122,11 +102,7 @@ shogun-flow remove <path>    # take a repository off the list
 shogun-flow stop             # stop the daemon, if it still runs from a terminal
 ```
 
-Stopping the daemon leaves agent sessions running in tmux; stop a run from its panel on the board first, or end them all with `tmux -L shogun kill-server`. Then unlink the command, from source: `pnpm uninstall --global shogun-flow`.
-
-<!--
-Once a release is published, this follows: installed from a release or npm, `npm uninstall -g shogun-flow`.
--->
+Stopping the daemon leaves agent sessions running in tmux; stop a run from its panel on the board first, or end them all with `tmux -L shogun kill-server`. Then remove the command: `npm uninstall -g shogun-flow`, or from source `pnpm uninstall --global shogun-flow`.
 
 What stays behind, and how to remove it:
 
