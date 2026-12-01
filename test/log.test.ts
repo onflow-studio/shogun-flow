@@ -92,10 +92,10 @@ describe("the daemon's log", () => {
   it("says what a dispatch pass decided for every project in one line", () => {
     const line = dispatchLine([
       { project: "shogun-flow", plan: plan(), live: 0, cap: 2 },
-      { project: "gobcan", plan: plan({ waiting: [{ issue: issue("204"), reason: "waits for #331" }] }), live: 0, cap: 1 },
-      { project: "bit-crm", plan: plan({ waiting: [{ issue: issue("9"), reason: "the cap of 1 is reached" }] }), live: 1, cap: 1 },
+      { project: "acme", plan: plan({ waiting: [{ issue: issue("204"), reason: "waits for #331" }] }), live: 0, cap: 1 },
+      { project: "widgets", plan: plan({ waiting: [{ issue: issue("9"), reason: "the cap of 1 is reached" }] }), live: 1, cap: 1 },
     ]);
-    expect(line).toBe("dispatch: shogun-flow nothing ready · gobcan #204 waits for #331 · bit-crm #9 the cap of 1 is reached · 1 of 1 working");
+    expect(line).toBe("dispatch: shogun-flow nothing ready · acme #204 waits for #331 · widgets #9 the cap of 1 is reached · 1 of 1 working");
     expect(dispatchLine([{ project: "p", plan: plan({ start: [issue("7"), issue("8")], planning: ["8"] }), live: 1, cap: 3 }])).toBe("dispatch: p starts #7, #8 (plan) · 1 of 3 working");
     expect(dispatchLine([{ project: "p", plan: plan({ mode: "dry", start: [issue("7")] }), live: 0, cap: 3 }])).toBe("dispatch: p off, would start #7");
     expect(dispatchLine([{ project: "p", plan: plan({ mode: "dry" }), live: 0, cap: 3 }])).toBe("dispatch: p off");
