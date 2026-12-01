@@ -34,6 +34,6 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      # The launch step needs Claude Code on PATH; it runs headless against no API.
-      - run: npm install -g @anthropic-ai/claude-code
-      - run: pnpm session:check --launch
+      # The files only: the headless launch needs Claude Code's sandbox, which bubblewrap cannot
+      # make inside the runner's container. `pnpm session:check --launch` runs it where it can.
+      - run: pnpm session:check

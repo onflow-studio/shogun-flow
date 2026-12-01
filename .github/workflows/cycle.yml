@@ -38,4 +38,6 @@ jobs:
       - run: pnpm build
       # Playwright's headless shell and the libraries it needs: the runner image has neither.
       - run: npx -y playwright@1.55.0 install --with-deps chromium-headless-shell
+        env:
+          DEBIAN_FRONTEND: noninteractive
       - run: pnpm cycle --minutes "${{ inputs.minutes || '4' }}"
