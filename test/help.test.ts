@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { CLOSED, CLOSED_WRITE, CREDENTIALS } from "../src/adapters/claude.ts";
 import { permissionsPrompt } from "../src/trust.ts";
 import { Help } from "../src/web/Help.tsx";
-import { docs, type HelpSection, helpShortcuts, TRUST, TRUST_BREAKS } from "../src/web/help.ts";
+import { DOCS_FILE, docs, type HelpSection, helpShortcuts, TRUST, TRUST_BREAKS } from "../src/web/help.ts";
 import { DocsLink } from "../src/web/ui.tsx";
 
 const noop = () => {};
@@ -35,11 +35,11 @@ describe("help", () => {
     expect(html).toContain('role="dialog"');
   });
 
-  it("names every path closed to a session's file tools in the help, the README and the setup question", () => {
+  it("names every path closed to a session's file tools in the help, the security docs and the setup question", () => {
     const html = renderToStaticMarkup(h(Help, { many: false, ready: "ready", hold: "hold", onClose: noop }));
-    const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8");
+    const readme = readFileSync(new URL("../docs/security.md", import.meta.url), "utf8");
     const cli = permissionsPrompt().replace(/\s+/g, " ");
-    // The usual tools' logins are named one by one in the README, and as a few in the help and the setup question.
+    // The usual tools' logins are named one by one in the security docs, and as a few in the help and the setup question.
     const paths = [...CLOSED, ...CLOSED_WRITE].map((p) => p.replace(/\/\*\*$/, "")).filter((p) => !/^~\/\.(zshrc|zprofile|bashrc|profile|bash_profile)$/.test(p) && p !== "~/.claude.json" && !CREDENTIALS.includes(p) && !CREDENTIALS.includes(`${p}/**`));
     for (const p of CREDENTIALS.map((c) => c.replace(/\/\*\*$/, ""))) expect(readme, p).toContain(`\`${p}\``);
     for (const p of ["~/.netrc", "~/.git-credentials", "~/.npmrc", "~/.docker/config.json", "~/.kube"]) {
@@ -56,20 +56,20 @@ describe("help", () => {
     expect(readme).not.toMatch(/inside their worktree/);
   });
 
-  it("says what the owner trusts in the same words in the help and the README", () => {
+  it("says what the owner trusts in the same words in the help and the security docs", () => {
     const html = renderToStaticMarkup(h(Help, { many: false, ready: "ready", hold: "hold", onClose: noop })).replace(/&#x27;/g, "'");
-    const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8").replace(/`/g, "").toLowerCase();
+    const readme = readFileSync(new URL("../docs/security.md", import.meta.url), "utf8").replace(/`/g, "").toLowerCase();
     for (const text of [TRUST, TRUST_BREAKS]) {
       expect(html).toContain(text);
       expect(readme).toContain(text.toLowerCase());
     }
   });
 
-  it("links the README's sections on GitHub", () => {
-    expect(docs("the-board")).toBe("https://github.com/onflow-studio/shogun-flow#the-board");
-    const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8");
-    for (const s of ["the-board", "what-it-does", "roles", "merging-from-the-board", "several-repositories"]) {
-      const heading = readme.split("\n").some((l) => /^#+ /.test(l) && l.replace(/^#+ /, "").toLowerCase().replace(/ /g, "-") === s);
+  it("links the docs' sections on GitHub", () => {
+    expect(docs("the-board")).toBe("https://github.com/onflow-studio/shogun-flow/blob/main/docs/how-it-works.md#the-board");
+    for (const [s, file] of Object.entries(DOCS_FILE)) {
+      const text = readFileSync(new URL(`../docs/${file}`, import.meta.url), "utf8");
+      const heading = text.split("\n").some((l) => /^#+ /.test(l) && l.replace(/^#+ /, "").toLowerCase().replace(/ /g, "-") === s);
       expect(heading, s).toBe(true);
     }
   });
@@ -84,10 +84,10 @@ describe("help", () => {
     }
   });
 
-  it("opens the help on the board first, the README second", () => {
+  it("opens the help on the board first, the docs second", () => {
     const html = renderToStaticMarkup(h(DocsLink, { section: "roles" }));
     expect(html).toMatch(/<button[^>]*>how this works<\/button>/);
     expect(html).toContain(`href="${docs("roles")}"`);
-    expect(html.indexOf("how this works")).toBeLessThan(html.indexOf("README"));
+    expect(html.indexOf("how this works")).toBeLessThan(html.indexOf(">docs<"));
   });
 });
