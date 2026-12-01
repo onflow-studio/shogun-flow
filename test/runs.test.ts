@@ -5914,6 +5914,29 @@ describe("the deploys", () => {
     expect(db.events(100, "acme/widgets").find((e) => e.type === "deploy.retry")!.summary).toBe("deploy 9000: its failed jobs asked to run again");
   });
 
+  it("counts a release live everywhere once its deploy job passed, and keeps the card open until the later jobs pass", async () => {
+    const merge = await merged(30 * MIN);
+    deploys = [dep(Date.now() - 20 * MIN, { conclusion: "failure" })];
+    tracker.deployJobs = async () => [
+      { name: "deploy", conclusion: "success" },
+      { name: "smoke", conclusion: "failure" },
+    ];
+    await runs.monitor();
+    expect(db.shipped("acme/widgets")).toMatchObject([{ pr: 41, state: "live", live_at: deploys[0]!.finishedAt }]);
+    expect(types(merge.id).filter((t) => t.startsWith("deploy."))).toEqual(["deploy.failed", "deploy.live"]);
+    expect(db.events(100, "acme/widgets").find((e) => e.type === "deploy.failed")!.summary).toBe(`deploy 9000 is live, but smoke failed after it carrying #41: ${deploys[0]!.url}`);
+    const [card] = db.openCards();
+    expect(card!.question).toContain("the release of #41 is live; smoke failed after it");
+    // Read again on the next pass: still live, the card still open.
+    await runs.monitor();
+    expect(db.getCard(card!.id)!.status).toBe("open");
+    // The failed jobs pass on their rerun: the card is done with.
+    deploys = [{ ...deploys[0]!, conclusion: "success", finishedAt: Date.now() }];
+    await runs.monitor();
+    expect(db.getCard(card!.id)!.status).toBe("dismissed");
+    expect(db.shipped("acme/widgets")[0]!.state).toBe("live");
+  });
+
   it("retries the whole deploy when the deploy job itself failed, or its jobs cannot be read", async () => {
     await merged(30 * MIN);
     deploys = [dep(Date.now() - 20 * MIN, { conclusion: "failure" })];

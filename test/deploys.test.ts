@@ -8,6 +8,15 @@ let n = 0;
 const run = (startedAt: number, over: Partial<DeployRun> = {}): DeployRun => ({ id: ++n, name: "deploy", status: "completed", conclusion: "success", head: `sha${n}`, startedAt, finishedAt: startedAt + 10 * MIN, url: `https://example.com/runs/${n}`, ...over });
 
 describe("where each merge's deploy stands", () => {
+  it("is live on a red run whose deploy job passed, naming the jobs that failed after it, and says it live once", () => {
+    const m = { pr: 41, mergedAt: T0 };
+    const after = run(T0 + 5 * MIN, { conclusion: "failure", afterDeploy: ["smoke"] });
+    expect(shippedView([m], [after])[0]).toMatchObject({ state: "live", liveAt: after.finishedAt, after: ["smoke"] });
+    expect(shippedView([m], [{ ...after, afterDeploy: null }])[0]).toMatchObject({ state: "failed", after: null });
+    expect(shippedView([m], [run(T0 + 5 * MIN)])[0]!.after).toBeNull();
+    expect(deployChanges([after], [m], {}).changes.map((c) => [c.word, c.carries])).toEqual([["live", [41]]]);
+  });
+
   it("is live on the first green run started after the merge, deploying while one runs, failed when the last one after it is red, waiting with none", () => {
     const a = { pr: 41, mergedAt: T0 };
     const b = { pr: 42, mergedAt: T0 + 30 * MIN };
