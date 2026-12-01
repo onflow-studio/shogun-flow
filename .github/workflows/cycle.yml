@@ -37,7 +37,8 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm build
       # Playwright's headless shell and the libraries it needs: the runner image has neither.
-      - run: npx -y playwright@1.55.0 install --with-deps chromium-headless-shell
+      # Retried: an Ubuntu mirror mid-sync fails apt now and then.
+      - run: for i in 1 2 3; do npx -y playwright@1.55.0 install --with-deps chromium-headless-shell && exit 0; sleep 30; done; exit 1
         env:
           DEBIAN_FRONTEND: noninteractive
       - run: pnpm cycle --minutes "${{ inputs.minutes || '4' }}"
