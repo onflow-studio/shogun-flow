@@ -31,10 +31,38 @@ function empty<T>(kind: string): T {
 const MIN = 60_000;
 const ROLES = ["builder", "reviewer", "ci-fixer", "planner"];
 
+/** Issue titles a real backlog would have, so a screenshot reads like work: the live ones first, then a pool the rest cycle through. */
+const TITLES: Record<number, string> = {
+  50: "Add rate limiting to the API", 51: "Fix pagination on search", 52: "Export the list as CSV", 53: "Dark mode for the settings page", 54: "Retry failed webhooks",
+  80: "Import the gadget catalogue", 81: "Rename the gadget fields",
+};
+const POOL = [
+  "Keep the sort order on refresh", "Show who changed a widget", "Paginate the activity feed", "Speed up the dashboard query", "Validate emails on sign-up",
+  "Add keyboard shortcuts to the list", "Cache the catalogue", "Log the slow queries", "Upgrade to React 19", "Fix the flaky upload test",
+  "Show an empty state on search", "Let admins invite by link", "Resize images on upload", "Move the settings to tabs", "Add a health check endpoint",
+  "Debounce the search box", "Archive old widgets", "Translate the onboarding", "Add an audit log", "Lazy-load the charts",
+];
+/** `salt` sets each project on its own place in the pool, so two projects never show the same titles side by side. */
+export const titleOf = (n: number, salt = 0): string => TITLES[n] ?? POOL[(n + salt) % POOL.length]!;
+
+/** The descriptions of the issues the live agents ask about, as the open card shows them. */
+const BODIES: Record<string, string> = {
+  "50": "What. Clients that send too many requests get a 429 with a Retry-After header, so one client cannot slow the API for everyone.\n\nDone when. A test shows the 101st request in a minute is refused.",
+  "51": "What. Search shows 20 results a page and a next link, and the page you were on survives a refresh.\n\nDone when. The search test pages through 45 results.",
+  "52": "What. An Export button on the list downloads what the list shows, with its filters, as CSV.\n\nDone when. The export of a filtered list opens in a spreadsheet with the same rows.",
+};
+
+/** The questions the live agents ask, one per open card: what an agent really stops on. */
+const QUESTIONS = [
+  { question: "Which store should the rate limiter use?", choices: [{ label: "Redis, already in the stack" }, { label: "In memory, per instance" }] },
+  { question: "The search test fails on CI but passes here. Fix it in this pull request, or file it?", choices: [{ label: "Fix it here" }, { label: "File it as its own issue" }] },
+  { question: "Keep the old CSV columns so existing exports still open?", choices: [{ label: "Keep both" }, { label: "New columns only" }] },
+];
+
 function run(project: string, n: number, over: Partial<Run>): Run {
   const now = Date.now();
   return {
-    id: `${project.split("/")[1]}-${n}-${over.role ?? "builder"}`, project, issue: String(n), title: `Sample issue ${n}: tidy the widget list`, url: `https://github.com/${project}/issues/${n}`, role: "builder", role_version: "v1", agent: "claude", status: "done", stage: null, pr: null,
+    id: `${project.split("/")[1]}-${n}-${over.role ?? "builder"}`, project, issue: String(n), title: titleOf(n, PROJECTS.indexOf(project) * 7), url: `https://github.com/${project}/issues/${n}`, role: "builder", role_version: "v1", agent: "claude", status: "done", stage: null, pr: null,
     branch: `shogun/${n}`, workdir: "/tmp/fixture", session: `sf-${n}`, session_id: null, resumes: 0, resumed_at: null, last_message: "READY PR 1", outcome: "ready", started_at: now - 90 * MIN, ended_at: now - 60 * MIN,
     last_event_at: now, cleaned_at: null, merged_at: null, pr_closed_at: null, head: null, tokens_in: 120_000, tokens_out: 9_000, tokens_cache_read: 800_000, tokens_cache_write: 40_000, model: "sonnet", account: null, ...over,
   };
@@ -76,9 +104,9 @@ function seed(db: Db, project: string, live: number, done: number, cards = 0, al
     db.addEvent(project, r.id, r.role, "tool", "Bash: pnpm test", t(3));
     if (i % 3 === 1) db.addEvent(project, r.id, r.role, "note", `The list keeps its order on a refresh now; checking the widget tests next.`, t(2));
     if (status === "checking") db.addEvent(project, r.id, r.role, "pr", `pull request #${600 + i} opened`, t(1));
-    if (status === "waiting") db.addEvent(project, r.id, r.role, "card", `ask: Which table should sample issue ${n} use?`, t(1));
+    if (status === "waiting") db.addEvent(project, r.id, r.role, "card", `ask: ${QUESTIONS[0]!.question}`, t(1));
   }
-  for (let i = 0; i < cards; i++) db.openCard({ project, run_id: run(project, 50 + i, { role: ROLES[i % ROLES.length] }).id, kind: "ask", question: `Which table should sample issue ${50 + i} use?`, choices: [{ label: "widgets" }, { label: "gadgets" }] as never, recommended: 0 });
+  for (let i = 0; i < cards; i++) db.openCard({ project, run_id: run(project, 50 + i, { role: ROLES[i % ROLES.length] }).id, kind: "ask", question: QUESTIONS[i % QUESTIONS.length]!.question, choices: QUESTIONS[i % QUESTIONS.length]!.choices as never, recommended: 0 });
   const types = ["run.started", "tool.used", "tool.used", "tool.used", "pr.opened", "pr.green", "merge.done", "card.opened", "card.answered", "tracker"];
   // Ten thousand events over the last day, busier in the afternoon: the pulse line has a shape.
   const DAY = 24 * 60 * MIN;
@@ -93,7 +121,7 @@ function seed(db: Db, project: string, live: number, done: number, cards = 0, al
 
 /** Issues queued and waiting for a place, for the plan the fixture's dispatcher would hold. */
 function waiting(project: string, from: number, count: number, reason: string): Array<{ issue: Issue; reason: string }> {
-  return Array.from({ length: count }, (_, i) => ({ issue: { id: String(from + i), title: `Sample issue ${from + i}: tidy the widget list`, body: "", url: `https://github.com/${project}/issues/${from + i}`, labels: ["ready"] }, reason }));
+  return Array.from({ length: count }, (_, i) => ({ issue: { id: String(from + i), title: titleOf(from + i), body: "", url: `https://github.com/${project}/issues/${from + i}`, labels: ["ready"] }, reason }));
 }
 
 /** Two days of the machine's samples, one every 10 minutes, with a working-hours bulge, so Status's graphs show lines. */
@@ -161,7 +189,7 @@ export function fixtureApi(webDir?: string) {
   db.setSetting(`${PROJECTS[1]}:pm.goal`, JSON.stringify({ text: "Ship the gadget catalogue's search by the end of the month: results in under a second, filters by kind and price.", ts: Date.now() - 40 * MIN }));
   for (const [issue, move, rank, why] of [["99", "next", 1, "retrying a failed upload is the goal's first outcome"], ["100", "later", null, "explaining the filter serves next month's goal, not this one"]] as const) {
     const what = move === "next" ? `move #${issue} to next, at ${rank}` : `move #${issue} to later`;
-    const card = db.openCard({ project: PROJECTS[0]!, run_id: null, issue, kind: "suggestion", question: `#${issue} Sample issue ${issue}\nThe product manager proposes to ${what}.`, detail: why, choices: [{ label: "accept", description: "make the move the product manager proposes" }, { label: "reject", description: "leave the issue as it is" }], recommended: 0, replace: false });
+    const card = db.openCard({ project: PROJECTS[0]!, run_id: null, issue, kind: "suggestion", question: `#${issue} ${titleOf(Number(issue))}\nThe product manager proposes to ${what}.`, detail: why, choices: [{ label: "accept", description: "make the move the product manager proposes" }, { label: "reject", description: "leave the issue as it is" }], recommended: 0, replace: false });
     db.setSetting(`${PROJECTS[0]}:hr.proposal:${card.id}`, JSON.stringify({ kind: "issue", move, issue, rank, of: null, titles: [], why, what }));
   }
   // The owner clicked merge on widgets' #500 while its checks ran: its card is no question, folded under the inbox's queued.
@@ -179,11 +207,11 @@ export function fixtureApi(webDir?: string) {
   ago(db.openCard({ project: PROJECTS[0]!, run_id: null, issue: task.id, kind: "task", ...taskText(task), choices: taskChoices(task, { complete: true, unlabel: true }) }), 26 * 60);
   seed(db, PROJECTS[1]!, 0, 25, 0, true);
   // Done's filter of the dropped and failed: on gadgets, one issue whose builder failed and one the owner stopped this morning.
-  db.insertRun(run(PROJECTS[1]!, 80, { title: "Sample issue 80: import the gadget catalogue", status: "failed", outcome: null, last_message: null, started_at: Date.now() - 300 * MIN, ended_at: Date.now() - 280 * MIN }));
-  db.insertRun(run(PROJECTS[1]!, 81, { title: "Sample issue 81: rename the gadget fields", status: "stopped", outcome: null, last_message: null, started_at: Date.now() - 200 * MIN, ended_at: Date.now() - 190 * MIN }));
+  db.insertRun(run(PROJECTS[1]!, 80, { status: "failed", outcome: null, last_message: null, started_at: Date.now() - 300 * MIN, ended_at: Date.now() - 280 * MIN }));
+  db.insertRun(run(PROJECTS[1]!, 81, { status: "stopped", outcome: null, last_message: null, started_at: Date.now() - 200 * MIN, ended_at: Date.now() - 190 * MIN }));
   seed(db, PROJECTS[2]!, 0, 0);
   // This morning's digest, folded under Home's sentence: a merge, a deploy, a stall, the open questions, the accounts.
-  db.addEvent(PROJECTS[0]!, null, "digest", "digest", digestEventText({ lines: [{ text: "Shipped: 2 merges: widgets #503, #506 · gadgets #100; 1 deploy live" }, { text: "Stuck: tools, no issues ready" }, { text: "3 decisions waiting on you", href: "#/inbox" }, { text: "widgets: Which table should sample issue 50 use?", href: "#/inbox/1" }, { text: "widgets: Which table should sample issue 51 use?", href: "#/inbox/2" }, { text: "widgets: Which table should sample issue 52 use?", href: "#/inbox/3" }, { text: "Headroom: main 62% left, spare out until 13:00" }] }), new Date().setHours(8, 30, 0, 0));
+  db.addEvent(PROJECTS[0]!, null, "digest", "digest", digestEventText({ lines: [{ text: "Shipped: 2 merges: widgets #503, #506 · gadgets #100; 1 deploy live" }, { text: "Stuck: tools, no issues ready" }, { text: "3 decisions waiting on you", href: "#/inbox" }, ...QUESTIONS.map((q, i) => ({ text: `widgets: ${q.question}`, href: `#/inbox/${i + 1}` })), { text: "Headroom: main 62% left, spare out until 13:00" }] }), new Date().setHours(8, 30, 0, 0));
   // Three accounts, two Claude and one Codex: main well into its window and ahead of its week, spare at its limit until the
   // afternoon, codex-one fresh with half its week gone; so the Machine page's bars, pace and verdicts differ.
   db.setSetting("account:main:usage", JSON.stringify({ fiveHour: { used: 0.38, resetsAt: Date.now() + 2 * 3_600_000 }, sevenDay: { used: 0.62, resetsAt: Date.now() + 3.5 * 86_400_000 }, has5h: true, exhaustedAt: null, heardAt: Date.now() - 60_000, source: "statusline" }));
@@ -198,8 +226,8 @@ export function fixtureApi(webDir?: string) {
     const tracker = empty<Tracker & CodeHost>("github");
     // widgets has a backlog: the four issues its plan holds (three queued to build, one behind a live issue, and one to plan) and six open ones, three of them on the next list, so Planning and What's next draw their columns.
     if (project === PROJECTS[0]) {
-      const titles: Record<number, string> = { 90: "paginate the widget list", 91: "sort by last change", 92: "export the list as CSV", 93: "rework the filters", 96: "tidy the widget list", 97: "name the empty state", 98: "cache the catalogue", 99: "retry a failed upload", 100: "explain the filter chips", 101: "log the slow queries" };
-      const open = Object.keys(titles).map(Number).map((n) => ({ id: String(n), title: `Sample issue ${n}: ${titles[n]}`, body: n % 2 ? "## Done when\n\n- the tests pass" : "", url: `https://github.com/${project}/issues/${n}`, labels: n < 93 ? ["ready"] : n === 93 ? ["shogun:plan"] : n > 98 ? ["next"] : [], ...(n === 90 ? { blockedBy: ["51"] } : {}) }));
+      const titles: Record<number, string> = { 90: "Paginate the widget list", 91: "Sort by last change", 92: "Export the list as XLSX", 93: "Rework the filters", 96: "Tidy the widget list", 97: "Name the empty state", 98: "Cache the catalogue", 99: "Retry a failed upload", 100: "Explain the filter chips", 101: "Log the slow queries" };
+      const open = Object.keys(titles).map(Number).map((n) => ({ id: String(n), title: titles[n]!, body: n % 2 ? "## Done when\n\n- the tests pass" : "", url: `https://github.com/${project}/issues/${n}`, labels: n < 93 ? ["ready"] : n === 93 ? ["shogun:plan"] : n > 98 ? ["next"] : [], ...(n === 90 ? { blockedBy: ["51"] } : {}) }));
       // Next's backlog: more open issues with an area prefix, one large, one a parent, one parked until next week.
       const more: Array<[number, string, Partial<Issue>]> = [[102, "[Export] Add a PDF export", { body: `## Done when\n\n${"- [ ] a step\n".repeat(14)}` }], [103, "[Filters] Save a filter as a view", { openChildren: ["104"] }], [104, "[Filters] Name a saved view", {}], [105, "[Search] Search inside widget notes", {}], [106, "[Billing] Show the plan on the account page", {}], [107, "[Search] Highlight the words found", {}], [108, "[Billing] Wait for the payments SDK 4", { labels: ["shogun:waiting"] }]];
       for (const [n, title, over] of more) open.push({ id: String(n), title, body: "", url: `https://github.com/${project}/issues/${n}`, labels: [], ...over });
@@ -207,7 +235,7 @@ export function fixtureApi(webDir?: string) {
       Object.assign(tracker, { open: async () => open, next: async () => open.filter((i) => i.labels.includes("next")), ready: async () => [], toPlan: async () => [] });
       // The Inbox's issue cards: any issue by its id, and #120, the owner's task, with one of shogun-flow's labels the board hides.
       const own = { ...task, labels: [...task.labels, "shogun:working"] };
-      Object.assign(tracker, { issue: async (id: string) => (id === "120" ? own : (open.find((i) => i.id === id) ?? { id, title: `Sample issue ${id}: tidy the widget list`, body: "What. The widget list keeps its order when the page refreshes, so a sorted list stays sorted.", url: `https://github.com/${project}/issues/${id}`, labels: ["ready"] })) });
+      Object.assign(tracker, { issue: async (id: string) => (id === "120" ? own : (open.find((i) => i.id === id) ?? { id, title: titleOf(Number(id)), body: BODIES[id] ?? "What. A small change the issue says in one line.\n\nDone when. The tests pass.", url: `https://github.com/${project}/issues/${id}`, labels: ["ready"] })) });
     }
     if (project === PROJECTS[1]) {
       const open = [["40", "[Docs] Document the gadget API"], ["41", "[Setup] Check the config on start"], ["42", "Rename the gadget export"]].map(([id, title]) => ({ id: id!, title: title!, body: "", url: `https://github.com/${project}/issues/${id}`, labels: [] as string[] }));

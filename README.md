@@ -20,7 +20,8 @@ npx shogun-flow
 ```
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/onflow-studio/shogun-flow/main/docs/images/board.png" width="100%" alt="The Shogun Flow board: the inbox with three cards from three issues, and an agent's question on issue 42 open with its answers, redis or in memory.">
+  <img src="https://raw.githubusercontent.com/onflow-studio/shogun-flow/main/docs/images/inbox.png" width="100%" alt="The inbox: five cards from the agents at work, each with what it needs (answer, allow, merge), and the first open: an agent asks whether to fix a flaky search test in its pull request or file it, answered with one click.">
+  <br><sub>The inbox: every agent's question, from every repository, answered with a click or a key.</sub>
 </p>
 
 ## Why
@@ -68,21 +69,20 @@ Install it once instead with `npm install -g shogun-flow`, then run `shogun-flow
 
 ## The board
 
-Five views, one question each, over every repository on your list:
+Five views, one question each, over every repository on your list.
 
-| View | Answers |
-| --- | --- |
-| **Inbox** | What needs me? The only place you answer anything: `j` `k` to move, `a` `b` `c` to answer, `m` to merge. |
-| **Backlog** | What should we do? The issues nobody decided on, and a product manager to sort them with. |
-| **Next** | What's coming? Queued, up next and waiting, each with what holds it. |
-| **Now** | What's going on? The issues an agent has in hand: writing up, building, review, to merge. |
-| **Done** | What happened? Merged work by day, with its deploy. |
+<table>
+  <tr>
+    <td width="50%"><img src="https://raw.githubusercontent.com/onflow-studio/shogun-flow/main/docs/images/now.png" alt="Now: the issues agents have in hand, in four columns: writing up, building, review and to merge. Cards that need you are marked in pink."><br><b>Now</b>: what's going on. Every issue an agent has in hand, from writing up to merge.</td>
+    <td width="50%"><img src="https://raw.githubusercontent.com/onflow-studio/shogun-flow/main/docs/images/next.png" alt="Next: the queue, with each issue's reason to wait: to build, waits for #51, waits for its sub-issues, waiting until a date."><br><b>Next</b>: what's coming. The queue, and what each issue waits for.</td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="https://raw.githubusercontent.com/onflow-studio/shogun-flow/main/docs/images/backlog.png" alt="Backlog: the product manager's briefing over the issues nobody decided on, each flagged (no done-when, big, has sub-issues), and a chat with the product manager."><br><b>Backlog</b>: what should we do. The issues nobody decided on, and a product manager to sort them with.</td>
+    <td width="50%"><img src="https://raw.githubusercontent.com/onflow-studio/shogun-flow/main/docs/images/done.png" alt="Done: 41 pull requests merged today across two repositories, each with its deploy, and the median time from merge to live."><br><b>Done</b>: what happened. Merged work by day, with its deploy.</td>
+  </tr>
+</table>
 
-<p align="center">
-  <img src="https://raw.githubusercontent.com/onflow-studio/shogun-flow/main/docs/images/keyboard.png" width="100%" alt="Keys: j and k for the next and previous card, a b c to answer with a choice, enter to open the run behind a card, question mark for help.">
-</p>
-
-Press `?` on any page for the shortcuts and how each part works.
+In the **Inbox**, `j` `k` move between cards, `a` `b` `c` answer, `m` merges. Press `?` on any page for the shortcuts and how each part works.
 
 ## Safe by default
 
