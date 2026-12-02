@@ -41,8 +41,8 @@ jobs:
       - run: for i in 1 2 3; do npx -y playwright@1.55.0 install --with-deps chromium-headless-shell && exit 0; sleep 30; done; exit 1
         env:
           DEBIAN_FRONTEND: noninteractive
-      # One process with no sandbox of its own: the runner's container gives Chromium none. Its own work
-      # then runs on the page's main thread, and on a shared, loaded runner every page stalls now and
-      # then: so here a page fails over 400 ms on two separate visits, where a slow page shows up each
-      # time it opens; a stall of the machine does not. 200 ms on any one task stays the bar on a Mac.
-      - run: pnpm cycle --minutes "${{ inputs.minutes || '4' }}" --single-process --limit 400 --repeats 2
+      # Chromium's own processes, its sandbox off: the runner's container cannot give it one, and one process
+      # (`--single-process`) put Chromium's own work on the page's main thread, which a loaded runner stalled.
+      # A machine's hiccup stalls one page once; a slow page is slow each time it opens: so a page fails over
+      # 200 ms on two separate visits.
+      - run: pnpm cycle --minutes "${{ inputs.minutes || '4' }}" --no-sandbox --repeats 2

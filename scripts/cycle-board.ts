@@ -10,7 +10,9 @@
 //
 //   pnpm build && pnpm cycle --minutes 20
 //
-// `--single-process` runs it as one process, as inside a sandbox that refuses its helpers.
+// `--single-process` runs it as one process, as inside a sandbox that refuses its helpers. `--no-sandbox` keeps
+// its processes but drops Chromium's own sandbox, for a container that cannot give it one (with `/dev/shm` left alone,
+// as Docker's is small).
 // The browser: `$CHROME`, else Playwright's headless shell, else Chrome or Chromium where they install.
 import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
@@ -19,7 +21,7 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { fixtureApi, HOST, PROJECTS, TOKEN } from "./board-fixture.ts";
 
-const { values: args } = parseArgs({ options: { minutes: { type: "string", default: "20" }, limit: { type: "string", default: "200" }, repeats: { type: "string", default: "1" }, step: { type: "string", default: "1500" }, chrome: { type: "string" }, "single-process": { type: "boolean", default: false } } });
+const { values: args } = parseArgs({ options: { minutes: { type: "string", default: "20" }, limit: { type: "string", default: "200" }, repeats: { type: "string", default: "1" }, step: { type: "string", default: "1500" }, chrome: { type: "string" }, "single-process": { type: "boolean", default: false }, "no-sandbox": { type: "boolean", default: false } } });
 const MINUTES = Number(args.minutes);
 const LIMIT = Number(args.limit);
 const REPEATS = Math.max(1, Number(args.repeats));
@@ -137,7 +139,7 @@ async function main(): Promise<number> {
   const app = fixtureApi();
   const profile = mkdtempSync(join(tmpdir(), "shogun-cycle-"));
   const bin = findChrome();
-  const chrome = spawn(bin, ["--headless=new", "--remote-debugging-pipe", "--no-first-run", "--no-default-browser-check", "--disable-extensions", "--window-size=1440,900", `--user-data-dir=${profile}`, ...(args["single-process"] ? ["--single-process", "--no-sandbox"] : []), "about:blank"], { stdio: ["ignore", "ignore", "pipe", "pipe", "pipe"] });
+  const chrome = spawn(bin, ["--headless=new", "--remote-debugging-pipe", "--no-first-run", "--no-default-browser-check", "--disable-extensions", "--window-size=1440,900", `--user-data-dir=${profile}`, ...(args["single-process"] ? ["--single-process", "--no-sandbox"] : args["no-sandbox"] ? ["--no-sandbox", "--disable-dev-shm-usage"] : []), "about:blank"], { stdio: ["ignore", "ignore", "pipe", "pipe", "pipe"] });
   let stderr = "";
   chrome.stderr!.on("data", (d: Buffer) => void (stderr = (stderr + d.toString()).slice(-4000)));
   const exited = new Promise<number | null>((done) => chrome.once("exit", (code) => done(code)));
