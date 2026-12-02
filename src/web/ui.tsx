@@ -202,7 +202,7 @@ export function Pill({ hue, moving, kind, facts, focusable, children }: { hue: s
   );
 }
 
-/** What an empty page is for: the help at its section, on the board (offline, or a private fork, still reads it), then the README. */
+/** What an empty page is for: the help at its section, on the board (offline, or a private fork, still reads it), then the docs. */
 export function DocsLink({ section }: { section: HelpSection }) {
   return (
     <span className="text-12">
@@ -211,7 +211,7 @@ export function DocsLink({ section }: { section: HelpSection }) {
       </button>
       <span className="text-muted"> · </span>
       <a href={docs(section)} target="_blank" rel="noreferrer" className="text-muted">
-        README
+        docs
       </a>
     </span>
   );

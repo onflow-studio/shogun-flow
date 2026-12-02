@@ -7,8 +7,9 @@ import { Help } from "../src/web/Help.tsx";
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
 const flat = (text: string) => text.replace(/\s+/g, " ");
-/** The README as prose: no backticks, lower case, one space. */
-const readme = flat(read("../README.md").replace(/`/g, "").toLowerCase());
+/** The README and the docs as prose: no backticks, lower case, one space. */
+const DOCS = ["../README.md", ...["getting-started", "how-it-works", "security", "configuration", "roles", "merging"].map((f) => `../docs/${f}.md`)];
+const readme = flat(DOCS.map(read).join("\n").replace(/`/g, "").toLowerCase());
 
 describe("one trust text", () => {
   it("the terminal's setup question says what the board says", () => {
@@ -30,15 +31,15 @@ describe("one trust text", () => {
     expect(read("../src/web/Setup.tsx")).toMatch(/<Settings\b/);
   });
 
-  it("the README opens How agents may act with them, in two minutes", () => {
+  it("the security docs open How agents may act with them, in two minutes", () => {
     for (const text of [PROMPTS_OFF.split(". ")[0]!, PROMPTS_ON, TRUST, TRUST_BREAKS, BOUNDARY.replace(/\.$/, "")]) expect(readme).toContain(text.toLowerCase());
-    const section = read("../README.md").split("### What you trust\n")[1]!.split("\n### ")[0]!;
+    const section = read("../docs/security.md").split("### What you trust\n")[1]!.split("\n### ")[0]!;
     // Five things that break the boundary, the local stack the longest: under two minutes at an ordinary pace.
     expect(section.split(/\s+/).filter(Boolean).length).toBeLessThanOrEqual(380);
-    expect(read("../README.md")).toContain("## How it was checked");
+    expect(read("../docs/how-it-works.md")).toContain("## How it was checked");
   });
 
-  it("says the merge rule once each in the README, Roles settings and the inbox", () => {
+  it("says the merge rule once each in the docs, Roles settings and the inbox", () => {
     const rule = SECOND_CHANGES.toLowerCase();
     expect(readme.split(rule)).toHaveLength(2);
     expect(read("../src/web/Settings.tsx").split("{SECOND_CHANGES}")).toHaveLength(2);

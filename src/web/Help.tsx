@@ -18,7 +18,7 @@ export function Help({ many, ready, hold, at, onClose }: { many: boolean; ready:
         <div className="sticky top-0 z-10 flex items-center gap-3 border-b border-border bg-top px-4 py-2">
           <h2 className="flex-1 text-15 font-medium">help</h2>
           <a href={docs(at ?? "what-it-does")} target="_blank" rel="noreferrer" className="text-12">
-            README
+            docs
           </a>
           <button type="button" className="text-12 text-muted hover:text-text" onClick={onClose}>
             esc

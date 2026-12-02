@@ -10,7 +10,7 @@ import { RoleSetup } from "../src/web/Team.tsx";
 
 const read = (path: string) => readFileSync(new URL(path, import.meta.url), "utf8");
 
-/** How the README writes where a placeholder is filled. */
+/** How the roles docs write where a placeholder is filled. */
 function filledText(filled: readonly FilledAt[]): string {
   if (filled.length === PLACES.length + 3) return "everywhere";
   if (filled.length === PLACES.length + 1 && !filled.includes("every")) return "every place and `card`, not a schedule";
@@ -18,8 +18,8 @@ function filledText(filled: readonly FilledAt[]): string {
 }
 
 describe("role placeholders", () => {
-  it("the README's table is the list the run manager fills", () => {
-    const readme = read("../README.md");
+  it("the roles docs' table is the list the run manager fills", () => {
+    const readme = read("../docs/roles.md");
     const rows = [...readme.matchAll(/^\| `\{\{(\w+)\}\}` \| (.*) \| (.*) \|$/gm)].map((m) => ({ name: m[1], holds: m[2], filled: m[3] }));
     expect(rows).toEqual(PLACEHOLDERS.map((p) => ({ name: p.name, holds: p.holds, filled: filledText(p.filled) })));
   });

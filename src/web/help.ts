@@ -8,12 +8,22 @@ export interface Shortcut {
   does: string;
 }
 
-/** A part of the help, named as the README section that says more about it. */
+/** A part of the help, named as the section of the docs that says more about it. */
 export type HelpSection = "what-it-does" | "the-board" | "roles" | "merging-from-the-board" | "how-agents-may-act" | "several-repositories";
 
-/** The README on GitHub, at one of its sections: the second link, for when the help is not enough. */
+/** The file under `docs/` that holds each section. */
+export const DOCS_FILE: Record<HelpSection, string> = {
+  "what-it-does": "how-it-works.md",
+  "the-board": "how-it-works.md",
+  roles: "roles.md",
+  "merging-from-the-board": "merging.md",
+  "how-agents-may-act": "security.md",
+  "several-repositories": "getting-started.md",
+};
+
+/** The docs on GitHub, at one of their sections: the second link, for when the help is not enough. */
 export function docs(section: HelpSection): string {
-  return `https://github.com/onflow-studio/shogun-flow#${section}`;
+  return `https://github.com/onflow-studio/shogun-flow/blob/main/docs/${DOCS_FILE[section]}#${section}`;
 }
 
 /** The event that opens the help at a section; the board listens for it. */

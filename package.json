@@ -4,7 +4,10 @@
   "description": "Command an army of coding agents from one inbox",
   "license": "MIT",
   "type": "module",
-  "repository": "github:onflow-studio/shogun-flow",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/onflow-studio/shogun-flow.git"
+  },
   "engines": {
     "node": ">=22.13"
   },

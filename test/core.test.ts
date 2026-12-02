@@ -300,7 +300,7 @@ describe("screen and names", () => {
 describe("guard", () => {
   const run = { baseBranch: "main", branch: "shogun/1-x", daemonFile: "/home/sam/.shogun/daemon.json", port: 4700, tmp: "/tmp/shogun-run1" };
 
-  // Every command the guard refuses, by the row of what it refuses that help and the README list.
+  // Every command the guard refuses, by the row of what it refuses that help and the security docs list.
   const REFUSES: Array<[keyof typeof REFUSED, string]> = [
     ["merge", "gh pr merge 4 --squash"],
     ["merge", "gh api -X PUT repos/acme/widgets/pulls/4/merge"],
@@ -755,9 +755,9 @@ describe("guard", () => {
     expect(refusal("gh api repos/acme/other/issues/3/comments -f body=x", opts)).toMatch(/another repository/);
   });
 
-  it("lists what gh may do the same on the help screen and in the README", () => {
+  it("lists what gh may do the same on the help screen and in the security docs", () => {
     expect(HELP_GH_MAY).toEqual(GH_MAY);
-    const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8");
+    const readme = readFileSync(new URL("../docs/security.md", import.meta.url), "utf8");
     const listed = readme.split("What gh may do:\n\n")[1]?.split("\n\n")[0] ?? "";
     expect(listed.split("\n").map((l) => l.replace(/^ *- /, ""))).toEqual(GH_MAY);
   });
@@ -807,9 +807,9 @@ describe("guard", () => {
     for (const cmd of ["ls ./gh", "cat docs/git", "gh pr create --title x --body-file ./git", "/opt/homebrew/bin/gh pr view 4", "/usr/bin/git status", "alias ll='ls -l'; ll"]) expect(refusal(cmd, opts), cmd).toBeNull();
   });
 
-  it("lists what it refuses the same on the help screen and in the README", () => {
+  it("lists what it refuses the same on the help screen and in the security docs", () => {
     expect(GUARD).toEqual(Object.values(REFUSED));
-    const readme = readFileSync(new URL("../README.md", import.meta.url), "utf8");
+    const readme = readFileSync(new URL("../docs/security.md", import.meta.url), "utf8");
     const listed = readme.split("A guard refuses known dangerous commands:\n\n")[1]?.split("\n\n")[0] ?? "";
     expect(listed.split("\n").map((l) => l.replace(/^ *- /, ""))).toEqual(GUARD);
   });
