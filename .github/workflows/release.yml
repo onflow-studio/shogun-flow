@@ -67,14 +67,31 @@ jobs:
       fail-fast: false
       matrix:
         # Ubuntu on a ci-flow runner: a fresh container per job, so nothing of the owner's.
-        # macOS on GitHub's own runner: the org's Mac serves private repositories only, and a
-        # public one's hosted minutes are free.
+        # macOS on GitHub's own runner (the org's Mac serves private repositories only), and best
+        # effort: GitHub's hosted Macs are often busy for longer than the job waits, so the release
+        # waits for Ubuntu alone (`release` needs `clean-install`, never `clean-install-macos`).
         include:
           - os: ubuntu
             runner: [self-hosted, onflow-linux]
-          - os: macos
-            runner: macos-latest
     runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          name: release
+          path: packed
+      - run: scripts/clean-install.sh packed/shogun-flow.tgz
+
+  clean-install-macos:
+    needs: pack
+    name: clean-install (macos)
+    runs-on: macos-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
