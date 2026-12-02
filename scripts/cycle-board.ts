@@ -1,7 +1,9 @@
 // A long cycling run of the built board in headless Chromium: every page of both fixture projects
 // and the board's own, the project selector, `[` `]` and a chip's popover, for `--minutes`, with a
-// long-task observer on. It fails when the main thread is held longer than `--limit` ms, when the page
-// stops answering, or when requestAnimationFrame keeps running on a page with no orb on it.
+// long-task observer on. It fails when the main thread is held longer than `--limit` ms on `--repeats`
+// separate visits to one page (one by default: any task over the limit), when the page stops answering,
+// or when requestAnimationFrame keeps running on a page with no orb on it. A busy machine stalls every
+// page once at random; a slow page is slow each time it is opened.
 //
 // No port is opened: Chromium talks over a pipe (`--remote-debugging-pipe`) and every request the page
 // makes is answered in this process by the real API over fixture data (`board-fixture.ts`).
@@ -17,9 +19,10 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { fixtureApi, HOST, PROJECTS, TOKEN } from "./board-fixture.ts";
 
-const { values: args } = parseArgs({ options: { minutes: { type: "string", default: "20" }, limit: { type: "string", default: "200" }, step: { type: "string", default: "1500" }, chrome: { type: "string" }, "single-process": { type: "boolean", default: false } } });
+const { values: args } = parseArgs({ options: { minutes: { type: "string", default: "20" }, limit: { type: "string", default: "200" }, repeats: { type: "string", default: "1" }, step: { type: "string", default: "1500" }, chrome: { type: "string" }, "single-process": { type: "boolean", default: false } } });
 const MINUTES = Number(args.minutes);
 const LIMIT = Number(args.limit);
+const REPEATS = Math.max(1, Number(args.repeats));
 const STEP_MS = Number(args.step);
 const ORIGIN = `http://${HOST}`;
 
@@ -184,6 +187,12 @@ async function main(): Promise<number> {
 
     const until = Date.now() + MINUTES * 60_000;
     let seen = 0;
+    // Which visit each page is on (a visit starts when the page's address changes), and the visits on
+    // which it held the main thread past the limit, with what held it.
+    let visit = 0;
+    let lastHash = "";
+    const visitOf = new Map<string, number>();
+    const over = new Map<string, Map<number, string[]>>();
     let firstHeap = 0;
     let firstNodes = 0;
     for (let i = 0; Date.now() < until; i++) {
@@ -203,9 +212,15 @@ async function main(): Promise<number> {
         if (!back) break;
         continue;
       }
+      if (pulse.hash !== lastHash) [visit, lastHash] = [visit + 1, pulse.hash];
+      visitOf.set(pulse.hash, visit);
       for (const t of pulse.long.slice(seen)) {
         note(`[long-task] ${t.ms}ms on ${t.at} ${t.scripts.join(" | ")}`);
-        if (t.ms > LIMIT) failures.push(`${t.ms} ms on ${t.at}: ${t.scripts.join(" | ") || "no script named"}`);
+        if (t.ms <= LIMIT) continue;
+        const visits = over.get(t.at) ?? new Map<number, string[]>();
+        const v = visitOf.get(t.at) ?? visit;
+        visits.set(v, [...(visits.get(v) ?? []), `${t.ms} ms on ${t.at}: ${t.scripts.join(" | ") || "no script named"}`]);
+        over.set(t.at, visits);
       }
       seen = pulse.long.length;
       // With no orb on the page for a whole second, nothing should ask for frames, beyond a transition or two.
@@ -226,7 +241,12 @@ async function main(): Promise<number> {
         note(`step ${i}: heap ${(heap.usedSize / 1e6).toFixed(1)} MB (first ${(firstHeap / 1e6).toFixed(1)}), ${dom.nodes} nodes (first ${firstNodes}), ${dom.jsEventListeners} listeners, on ${pulse.hash}`);
       }
     }
-    note(failures.length ? `${failures.length} failures` : `${MINUTES} min: no task over ${LIMIT} ms`);
+    for (const [at, visits] of over) {
+      if (visits.size >= REPEATS) for (const tasks of visits.values()) failures.push(...tasks);
+      else note(`${at} went over ${LIMIT} ms on ${visits.size} visit${visits.size === 1 ? "" : "s"}, under the ${REPEATS} that fail`);
+    }
+    const passed = REPEATS === 1 ? `no task over ${LIMIT} ms` : `no page over ${LIMIT} ms on ${REPEATS} visits`;
+    note(failures.length ? `${failures.length} failures` : `${MINUTES} min: ${passed}`);
   } finally {
     chrome.kill();
     await exited;
