@@ -66,13 +66,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macOS on the org's own runner (this Mac): GitHub bills macOS minutes at 10x.
         # Ubuntu on a ci-flow runner: a fresh container per job, so nothing of the owner's.
+        # macOS on GitHub's own runner: the org's Mac serves private repositories only, and a
+        # public one's hosted minutes are free.
         include:
           - os: ubuntu
             runner: [self-hosted, onflow-linux]
           - os: macos
-            runner: onflow
+            runner: macos-latest
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 10
     steps:
@@ -91,7 +92,8 @@ jobs:
   release:
     needs: [pack, clean-install]
     if: startsWith(github.ref, 'refs/tags/')
-    runs-on: [self-hosted, onflow-linux]
+    # GitHub's own runner: it has gh, which ci-flow's container does not.
+    runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: write
