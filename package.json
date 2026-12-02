@@ -1,6 +1,6 @@
 {
   "name": "shogun-flow",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Command an army of coding agents from one inbox",
   "license": "MIT",
   "type": "module",

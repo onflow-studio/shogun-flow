@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.2 (2026-12-02)
+
+- The README shows the board: the Inbox, Now, Next, Backlog and Done, and an animated diagram of how a run moves.
+- The board's sample data (`scripts/board-fixture.ts`) reads like a real backlog.
+
 ## 0.1.1 (2026-12-02)
 
 - A short README for newcomers, with the detail moved to `docs/`: getting started, how it works, security, configuration, roles and merging. The board's help links to each one's section.
