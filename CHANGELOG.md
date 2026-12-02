@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.1 (2026-12-02)
+
+- A short README for newcomers, with the detail moved to `docs/`: getting started, how it works, security, configuration, roles and merging. The board's help links to each one's section.
+- The package's page on npm opens with the Shogun Flow banner and links to the repository.
+
 ## 0.1.0 (2026-12-01)
 
 The first release: a local control plane for coding agents. Issues marked ready become pull requests, and every question an agent has lands in one inbox.
