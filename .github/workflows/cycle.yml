@@ -1,9 +1,9 @@
 name: cycle
 
 # The built board in headless Chromium, cycling through every page of two fixture projects with a
-# long-task observer on (scripts/cycle-board.ts): it fails on a main-thread task over 200 ms, a page
-# that stops answering, or animation frames on a page with no orb. A few minutes on a pull request
-# that touches the board; the full 20 by hand.
+# long-task observer on (scripts/cycle-board.ts): it fails on a page holding the main thread too long,
+# a page that stops answering, or animation frames on a page with no orb. A few minutes on a pull
+# request that touches the board; the full 20 by hand.
 on:
   pull_request:
     paths:
@@ -41,5 +41,8 @@ jobs:
       - run: for i in 1 2 3; do npx -y playwright@1.55.0 install --with-deps chromium-headless-shell && exit 0; sleep 30; done; exit 1
         env:
           DEBIAN_FRONTEND: noninteractive
-      # One process with no sandbox of its own: the runner's container gives Chromium none.
-      - run: pnpm cycle --minutes "${{ inputs.minutes || '4' }}" --single-process
+      # One process with no sandbox of its own: the runner's container gives Chromium none. Its own work
+      # then runs on the page's main thread, and on a shared, loaded runner every page stalls now and
+      # then: so here a page fails over 400 ms on two separate visits, where a slow page shows up each
+      # time it opens; a stall of the machine does not. 200 ms on any one task stays the bar on a Mac.
+      - run: pnpm cycle --minutes "${{ inputs.minutes || '4' }}" --single-process --limit 400 --repeats 2
