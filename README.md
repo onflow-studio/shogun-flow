@@ -6,6 +6,8 @@
 [![license](https://img.shields.io/badge/license-MIT-8c9eff?labelColor=030507)](LICENSE)
 [![node](https://img.shields.io/badge/node-%E2%89%A522.13-7fb2c2?labelColor=030507)](https://nodejs.org)
 
+**[Website](https://onflow.studio/shogun-flow)** · **[Docs](docs/getting-started.md)** · **[Changelog](CHANGELOG.md)**
+
 **Command an army of coding agents from one inbox.**
 
 Label an issue `ready`. Shogun Flow starts a coding agent on it in a worktree of its own, waits for the checks, has a second agent review the pull request, and hands you a green one. Every question an agent has, from any repository, lands in one inbox you answer with a key.
@@ -16,6 +18,11 @@ You are the shogun: you give the orders and answer what only you can answer. The
 cd your-repo
 npx shogun-flow
 ```
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/onflow-studio/shogun-flow/main/docs/images/inbox.png" width="100%" alt="The inbox: five cards from the agents at work, each with what it needs (answer, allow, merge), and the first open: an agent asks whether to fix a flaky search test in its pull request or file it, answered with one click.">
+  <br><sub>The inbox: every agent's question, from every repository, answered with a click or a key.</sub>
+</p>
 
 ## Why
 
@@ -30,18 +37,9 @@ Running one coding agent is easy. Running five is a full-time job: tabs to watch
 
 ## How it works
 
-```
-  issue labelled ready
-          │
-          ▼
-  builder ─── worktree + branch ───▶ pull request ───▶ checks
-          │                                              │ red → ci-fixer
-          │ question / permission / dead end             ▼
-          ▼                                          reviewer
-      your inbox  ◀──────────── one card ──────────────  │
-                                                         ▼
-                                    handed to you, or auto-merged once green
-```
+<p align="center">
+  <img src="https://raw.githubusercontent.com/onflow-studio/shogun-flow/main/docs/images/how-a-run-moves.svg" width="100%" alt="How a run moves: ready issues go to agents, one per worktree, three at a time while a fourth waits. One agent's question lights the inbox and your answer goes back to it. Another agent's pull request has green checks and goes to you to review and merge.">
+</p>
 
 1. You label a GitHub (or Linear) issue `ready`.
 2. A Claude Code or Codex session implements it and opens a pull request.
@@ -71,21 +69,30 @@ Install it once instead with `npm install -g shogun-flow`, then run `shogun-flow
 
 ## The board
 
-Five views, one question each, over every repository on your list:
+Five views, one question each, over every repository on your list.
 
-| View | Answers |
-| --- | --- |
-| **Inbox** | What needs me? The only place you answer anything: `j` `k` to move, `a` `b` `c` to answer, `m` to merge. |
-| **Backlog** | What should we do? The issues nobody decided on, and a product manager to sort them with. |
-| **Next** | What's coming? Queued, up next and waiting, each with what holds it. |
-| **Now** | What's going on? The issues an agent has in hand: writing up, building, review, to merge. |
-| **Done** | What happened? Merged work by day, with its deploy. |
+<table>
+  <tr>
+    <td width="50%"><img src="https://raw.githubusercontent.com/onflow-studio/shogun-flow/main/docs/images/now.png" alt="Now: the issues agents have in hand, in four columns: writing up, building, review and to merge. Cards that need you are marked in pink."><br><b>Now</b>: what's going on. Every issue an agent has in hand, from writing up to merge.</td>
+    <td width="50%"><img src="https://raw.githubusercontent.com/onflow-studio/shogun-flow/main/docs/images/next.png" alt="Next: the queue, with each issue's reason to wait: to build, waits for #51, waits for its sub-issues, waiting until a date."><br><b>Next</b>: what's coming. The queue, and what each issue waits for.</td>
+  </tr>
+  <tr>
+    <td width="50%"><img src="https://raw.githubusercontent.com/onflow-studio/shogun-flow/main/docs/images/backlog.png" alt="Backlog: the product manager's briefing over the issues nobody decided on, each flagged (no done-when, big, has sub-issues), and a chat with the product manager."><br><b>Backlog</b>: what should we do. The issues nobody decided on, and a product manager to sort them with.</td>
+    <td width="50%"><img src="https://raw.githubusercontent.com/onflow-studio/shogun-flow/main/docs/images/done.png" alt="Done: 41 pull requests merged today across two repositories, each with its deploy, and the median time from merge to live."><br><b>Done</b>: what happened. Merged work by day, with its deploy.</td>
+  </tr>
+</table>
 
-Press `?` on any page for the shortcuts and how each part works.
+In the **Inbox**, `j` `k` move between cards, `a` `b` `c` answer, `m` merges. Press `?` on any page for the shortcuts and how each part works.
 
 ## Safe by default
 
 Agents run in Claude Code's (or Codex's) own OS sandbox, where gh and git have no login and the board's port is closed. Only bare gh and git lines run outside it, behind a guard that allows only what a run needs in its own repository. You choose, per machine, whether agents act on their own (prompts off, the mode it is built for) or ask before every command. Read [Security](docs/security.md) for what you trust and the five things that break it.
+
+## Under the hood
+
+<p align="center">
+  <img src="https://raw.githubusercontent.com/onflow-studio/shogun-flow/main/docs/images/stack.png" width="80%" alt="shogun-flow --stack: TypeScript on Node 22, Hono, SQLite, React 19, Tailwind 4 and Vite; it drives Claude Code or Codex through their hooks, tmux and git worktrees; talks to GitHub through gh and to Linear; stores runs, events and cards in SQLite in ~/.shogun; runs on your machine on 127.0.0.1 only, with no account and no telemetry.">
+</p>
 
 ## Learn more
 
