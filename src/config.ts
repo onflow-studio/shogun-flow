@@ -162,6 +162,8 @@ export const ConfigSchema = z.object({
       off: z.array(z.string().trim().min(1).max(100)).max(100).default([]),
       /** Roles that are off unless turned on (`default: off` in their file: the maintenance roles, the security and UX reviewers), turned on here by name. */
       on: z.array(z.string().trim().min(1).max(100)).max(100).default([]),
+      /** A role's model set for this project without copying its file (`src/core/role-models.ts`): `{ "triage": { "model": "…" } }`. A role file in `.shogun/roles/` naming its own model wins; this wins over the machine's. */
+      overrides: z.record(z.string().trim().min(1).max(100), z.strictObject({ model: z.string().trim().min(1).max(200) })).optional(),
     })
     .prefault({}),
   review: z

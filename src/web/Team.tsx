@@ -228,7 +228,7 @@ export function RoleSetup({ role, project }: { role: RoleCard; project: string }
     ["when", role.when],
     ["on", role.on],
     ["agent", role.agent],
-    ["model", role.model],
+    ["model", role.modelFrom ? `${role.model} · set in ${role.modelFrom}` : role.model],
     ["uses", role.placeholders.length ? role.placeholders.map((p) => `{{${p}}}`).join(" ") : "no placeholders"],
     ["version", role.version],
     ["from", role.source === "built-in" ? "built in" : "this repository's .shogun/roles/"],

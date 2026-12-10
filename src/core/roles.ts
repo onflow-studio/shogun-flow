@@ -2,6 +2,7 @@
 // prompt a session starts with; a `## codex` heading opens the prompt a Codex session gets instead. The built-in ones ship in the package; a file of the same name in
 // the repository's `.shogun/roles/` replaces one, and any other file there adds a role. `on` says
 // when the role runs: a place in the pipeline, a schedule, or `card` (when a card opens: triage).
+import { type ModelFrom, type ModelSets, withModels } from "./role-models.ts";
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -82,6 +83,8 @@ export interface Role {
   /** Hash of the file's content: a changed prompt is a new version. */
   version: string;
   source: "built-in" | "repository";
+  /** Where `model` was set (`src/core/role-models.ts`): the role's file, or a config that names it for the role; unset on a role read without the configs. */
+  modelFrom?: ModelFrom | null;
 }
 
 const UNITS: Record<string, number> = { m: 60_000, min: 60_000, minute: 60_000, minutes: 60_000, h: 3_600_000, hour: 3_600_000, hours: 3_600_000 };
@@ -187,7 +190,8 @@ function parseOnly(text: string): Role["only"] {
   return out.label || out.state ? out : null;
 }
 
-export function loadRoles(builtInDir: string, repoDir: string): Role[] {
+/** `models`: what the project's and the machine's configs set per role (`withModels`); a repository role file's own `model:` wins over both. */
+export function loadRoles(builtInDir: string, repoDir: string, models?: ModelSets): Role[] {
   const roles = new Map<string, Role>();
   for (const [dir, source] of [
     [builtInDir, "built-in"],
@@ -201,6 +205,7 @@ export function loadRoles(builtInDir: string, repoDir: string): Role[] {
   }
   // A step of the pipeline is one role's: a second one claiming it is refused.
   const all = [...roles.values()];
+  if (models) withModels(all, models);
   for (const place of SINGLE_PLACES) {
     const [first, ...more] = all.filter((r) => !r.error && placeOf(r) === place);
     for (const r of more) r.error = `on: ${place} is ${first!.name}'s place: one role at most runs there. replace ${first!.name}.md, or pick another place`;

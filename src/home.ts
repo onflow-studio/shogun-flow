@@ -112,6 +112,8 @@ export const HomeConfigSchema = z.object({
    * by default. On, a card that would reach the owner is read once more and decided when it may be;
    * `digest` sends the day's decisions to the phone once a day, whether or not the full digest is on.
    */
+  /** A role's model for every project on this machine (`src/core/role-models.ts`): `{ "triage": { "model": "…" } }`. A project's own role file or config wins. */
+  roles: z.record(z.string().trim().min(1).max(100), z.strictObject({ model: z.string().trim().min(1).max(200) })).optional(),
   cto: z
     .object({
       on: z.boolean().default(false),

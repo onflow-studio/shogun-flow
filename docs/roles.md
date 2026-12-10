@@ -5,6 +5,14 @@
 
 A role is a markdown file: a few lines of frontmatter (`name`, `title`, `description`, `on`, and optionally `model`, `agent`, `tier`, `default` and `paths`) and the prompt a session starts with (a `## codex` heading opens the prompt a Codex session gets instead; see Agents). The built-in ones, `builder`, `reviewer`, `ci-fixer`, `planner` and, `triage`, and thwo reviewers that ship off, `security-reviewer` maintenancd `ux-re vieweroles below`, are in [`roles/`](roles/). To change one, copy it to `.shogun/roles/` in your repository under the same name, edit it and commit it. Any other file there adds a role. `.shogun/` ignores everything except `roles/`.
 
+To change only a role's model you need not copy its file. Name it in a config instead:
+
+```json
+{ "roles": { "triage": { "model": "<model id>" } } }
+```
+
+in `~/.shogun/config.json` sets it for every project on the machine, and `{ "roles": { "overrides": { "triage": { "model": "<model id>" } } } }` in a repository's `shogun.config.json` for that project. The nearest one wins: a role file in the repository's `.shogun/roles/` with its own `model:` line, then the project's config, then the machine's, then the built-in role file. With nothing set, nothing changes: each role runs the model its file names. The role's page on Team says which model it runs and where it was set, and `shogun-flow doctor` lists what the configs set (`role models`), with a warning for a name no role has or a setting a repository role file's own `model:` hides. The daemon reads `~/.shogun/config.json` at each use, so a change there applies to the next session without a restart.
+
 `on` says when a role runs, a place in the pipeline, `card` (when a card opens) or a schedule:
 
 | `on` | Runs | Built-in |

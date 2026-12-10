@@ -314,7 +314,7 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
       if (moved) db.addEvent(project, null, "shogun", "import", `moved ${moved.runs} runs, ${moved.cards} cards and ${moved.events} events in from ${paths.db}`);
     }
     const baseBranch = config.workspace.baseBranch ?? info.baseBranch;
-    const roles = () => loadRoles(BUILT_IN_ROLES, paths.roles);
+    const roles = () => loadRoles(BUILT_IN_ROLES, paths.roles, { project: config.roles.overrides, machine: home().roles });
     const phone = new Phone(() => phoneConfig(home().phone, config.notify.ntfy.enabled), secrets);
     const hookCommand = (event: string) => `${node} ${shq(HOOK_BIN)} ${event}`;
     const guardCommand = `${node} ${shq(GUARD_BIN)}`;
