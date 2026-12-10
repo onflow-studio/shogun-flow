@@ -63,6 +63,7 @@ import { TIERS } from "../core/tiers.ts";
 import type { LoopState } from "../core/loops.ts";
 import { accountSeries, slices, slicesOf, windowHours } from "../core/metrics.ts";
 import { DIGEST_AT, type DigestLine, digestLines, digestSlots } from "../digest.ts";
+import { scorecardOf } from "../scorecard.ts";
 import { limitLine, type LimitState } from "../core/limit.ts";
 import { pipelineView } from "../pipeline.ts";
 import { timelineView } from "../timeline.ts";
@@ -1976,6 +1977,10 @@ export function makeApi(d: ApiDeps): Hono {
     const accounts = d.home().accounts.map((a) => accountSeries(a, spans, db.usageSamples(a.name, since)));
     return c.json({ hours, since, until: now, samples, slices: slicesOf(spans, db.metrics(since, now, Number.MAX_SAFE_INTEGER), (a, b) => db.countsSince(a, b)), accounts });
   });
+
+  /** The scorecard over the last week, day by day (`src/core/scorecard.ts`): every served project's together, or one project's. */
+  app.get("/api/scorecard", (c) => c.json(scorecardOf(db, { projects: d.projects().map((p) => p.project), cap: d.maxAgents() })));
+  app.get("/api/p/:project/scorecard", (c) => c.json(scorecardOf(db, { projects: [served(c).project], cap: d.maxAgents() })));
 
   /** The accounts alone: for the rail's panel and the terminal (`shogun-flow accounts`). */
   app.get("/api/accounts", (c) => c.json({ accounts: accountsView() }));

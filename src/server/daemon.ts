@@ -35,6 +35,8 @@ import type { Agent, Issue } from "../core/types.ts";
 import { auditIssues, issueFlags, newIssue } from "../audit.ts";
 import { pmBrief } from "../whatsnext.ts";
 import { DECISIONS_AT_SETTING, DECISIONS_SLOT_SETTING, DECISIONS_WINDOW_MS, decisionLines, decisionsDue, DIGEST_AT_SETTING, DIGEST_SLOT_SETTING, DIGEST_WINDOW_MS, digestDue, digestEventText, type DigestLine, type DigestStall, digestText, digestView } from "../digest.ts";
+import { scoreLines } from "../core/scorecard.ts";
+import { scorecardOf } from "../scorecard.ts";
 import { limitLine, limitsByAgent, type LimitState } from "../core/limit.ts";
 import { issueRef } from "../core/outcome.ts";
 import { loadRoles, rolesAt } from "../core/roles.ts";
@@ -745,7 +747,9 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
       name: short,
     });
     db.setSetting(DIGEST_AT_SETTING, String(now));
-    if (digest) await send("digest", [...digest.lines, ...decided]);
+    // The day's score at the digest's foot: what reached the owner, what did not, what merged (`scoreLines`).
+    const score = digest ? scoreLines(scorecardOf(db, { projects: names, cap: home().maxAgents, now })).map((text) => ({ text })) : [];
+    if (digest) await send("digest", [...digest.lines, ...score, ...decided]);
     else if (decided.length) await send("cto.digest", decided);
   };
 

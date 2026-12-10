@@ -13,6 +13,7 @@ import { digestLabel } from "../digest.ts";
 import { inboxView, type InboxItem } from "../inbox.ts";
 import { hasTeams, teamsOf } from "../teams.ts";
 import { Graphs } from "./Graphs.tsx";
+import { Scorecard } from "./Scorecard.tsx";
 
 /** The projects in the owner's order, grouped by team when any project is in one (a group's name null for those in none). */
 export function byTeam(projects: ProjectRow[]): { name: string | null; rows: ProjectRow[] }[] {
@@ -354,6 +355,7 @@ export function Status({ data, tick = 0 }: { data: Data; tick?: number }) {
         <Headline text={pipeline.headline} needs={pipeline.needs} stopped={pipeline.stopped} href={activityLink(null)} />
         {data.digest && <DigestFold digest={data.digest} />}
         <Graphs tick={tick} />
+        <Scorecard projects={data.projects.map((row) => row.project)} tick={tick} />
         <HeldLine count={pipeline.held} href={heldIn ? link("/planning", heldIn) : null} />
 
         <Section title="all projects" right={<MergedWindow stages={pipeline.stages} />}>

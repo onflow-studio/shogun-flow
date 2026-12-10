@@ -519,6 +519,28 @@ export class Db {
     };
   }
 
+  // ---- the scorecard's reads (`src/core/scorecard.ts`) ----
+
+  /** The cards opened or closed since `since`, each with its run's end and pull request: of these projects. */
+  scoreCards(projects: string[], since: number): Row[] {
+    if (!projects.length) return [];
+    return this.db
+      .prepare(`SELECT c.project, c.kind, c.ts, c.status, c.answer, c.answered_at, c.triage, c.pattern, c.cto, c.run_id, r.ended_at AS run_ended_at, r.pr AS run_pr FROM cards c LEFT JOIN runs r ON r.id = c.run_id WHERE c.project IN (${projects.map(() => "?").join(",")}) AND (c.ts >= ? OR c.answered_at >= ?) ORDER BY c.id`)
+      .all(...projects, since, since) as Row[];
+  }
+
+  /** The runs started or ended since `since`: of these projects. */
+  scoreRuns(projects: string[], since: number): Array<Pick<Run, "project" | "role" | "status" | "started_at" | "ended_at">> {
+    if (!projects.length) return [];
+    return this.db.prepare(`SELECT project, role, status, started_at, ended_at FROM runs WHERE project IN (${projects.map(() => "?").join(",")}) AND (started_at >= ? OR ended_at >= ?)`).all(...projects, since, since) as unknown as Array<Pick<Run, "project" | "role" | "status" | "started_at" | "ended_at">>;
+  }
+
+  /** These projects' events of these types since `since`, oldest first. */
+  eventsOfTypes(projects: string[], types: string[], since: number): EventRow[] {
+    if (!projects.length || !types.length) return [];
+    return this.db.prepare(`SELECT * FROM events WHERE project IN (${projects.map(() => "?").join(",")}) AND type IN (${types.map(() => "?").join(",")}) AND ts >= ? ORDER BY id ASC`).all(...projects, ...types, since) as unknown as EventRow[];
+  }
+
   /** Deletes this project's events older than `before`, but those of the types kept (named, or by prefix); answers how many went. */
   pruneEvents(project: string, before: number, keep: { types: string[]; prefixes: string[] }): number {
     const kept = [`type IN (${keep.types.map(() => "?").join(",")})`, ...keep.prefixes.map(() => "type LIKE ?")].join(" OR ");
