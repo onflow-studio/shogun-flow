@@ -8,6 +8,7 @@ import { existsSync, readFileSync, renameSync, rmSync, unlinkSync } from "node:f
 import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { KIND_TYPES } from "../activity.ts";
+import { isQuiet } from "../log.ts";
 import { type AuditInput, auditState } from "../audit.ts";
 import { STATE_WORDS } from "../whatsnext.ts";
 import { BASE_FIX, baseIssue, failsOnBase, short } from "./base.ts";
@@ -5491,7 +5492,8 @@ export class RunManager {
     try {
       runs = source.kind === "workflow" ? await codeHost.deploys!(source.name, this.d.baseBranch, since) : await codeHost.deployStatuses!(source.name, this.d.baseBranch, since);
     } catch (e) {
-      db.addEvent(project, null, "code-host", "deploy.warn", `the deploys could not be read: ${(e as Error).message}`.slice(0, 300));
+      // While the code host's calls are paused that was said once already.
+      if (!isQuiet(e)) db.addEvent(project, null, "code-host", "deploy.warn", `the deploys could not be read: ${(e as Error).message}`.slice(0, 300));
       return;
     }
     if (source.kind === "workflow") runs = await this.withAfterDeploy(runs);

@@ -89,6 +89,8 @@ export type MergeMethod = "squash" | "merge" | "rebase";
 /** Where work comes from and where its status goes. Issues are named by their `id`. */
 export interface Tracker {
   readonly kind: string;
+  /** A sign of activity on the project (a run at work, the owner on its page, a hook): a tracker that reads a quiet project less often reads this one at its usual pace again. */
+  active?(): void;
   /** Makes what the tracker needs (labels); returns what it created. */
   setup(): Promise<string[]>;
   /** Issues marked ready, oldest first, each with what it waits for (`blockedBy`, `openChildren`) when the tracker knows. */
@@ -150,6 +152,8 @@ export interface Tracker {
 /** Where the code and its pull requests live. */
 export interface CodeHost {
   readonly kind: string;
+  /** A sign of activity (an agent's hook, the owner's click): what a pass just read of a pull request is read again. */
+  active?(): void;
   repoInfo(): Promise<{ slug: string; baseBranch: string }>;
   /** Makes what the code host needs (the hold label); returns what it created. */
   setup(): Promise<string[]>;
