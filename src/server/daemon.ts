@@ -37,6 +37,8 @@ import { pmBrief } from "../whatsnext.ts";
 import { DECISIONS_AT_SETTING, DECISIONS_SLOT_SETTING, DECISIONS_WINDOW_MS, decisionLines, decisionsDue, DIGEST_AT_SETTING, DIGEST_SLOT_SETTING, DIGEST_WINDOW_MS, digestDue, digestEventText, type DigestLine, type DigestStall, digestText, digestView } from "../digest.ts";
 import { scoreLines } from "../core/scorecard.ts";
 import { scorecardOf } from "../scorecard.ts";
+import { apartFor, noteApart, TouchedCache } from "../apart.ts";
+import type { Apart } from "../core/areas.ts";
 import { limitLine, limitsByAgent, type LimitState } from "../core/limit.ts";
 import { issueRef } from "../core/outcome.ts";
 import { loadRoles, rolesAt } from "../core/roles.ts";
@@ -535,6 +537,7 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
     db.addEvent(p.project, null, "dispatcher", "issues.pull", `pulled ${issueRef(d.issue.id)} to ${d.as === "plan" ? "plan" : "build"}: ${d.why}`);
   }
 
+  const touched = new TouchedCache();
   async function dispatch(due: (p: Served & { dispatchedAt: number }) => boolean = () => true): Promise<void> {
     if (dispatching) return;
     const now = Date.now();
@@ -548,6 +551,7 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
       const own: ProjectPlan[] = [];
       const errors = new Map<string, string>();
       const stuck = new Map<string, { unblock: Record<string, string[]>; onTheWay: Set<string> }>();
+      const aparts = new Map<string, Apart | undefined>();
       for (const p of projects) {
         p.dispatchedAt = now;
         try {
@@ -561,7 +565,11 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
           const starting = Math.max(0, p.runs.startsInProgress() - claimed.length);
           const unblock = p.runs.unblock();
           const lanes = p.config.dispatch.lanes.length ? { lanes: p.config.dispatch.lanes, held: await p.runs.laneHolds() } : undefined;
-          const plan = planDispatch({ mode: mode(p.project), cap: p.config.dispatch.maxAgents, ready, toPlan, live: [...new Set([...db.liveRuns(p.project).map((r) => r.issue), ...claimed])], waiting: places(p).waiting.filter((id) => !claimed.includes(id)), skipLabels: p.config.tracker.skipLabels, starting, machine, limits: limits(p), unblock, limit: dispatchHold(p, now), lanes });
+          // Builders kept apart: the areas the live builders are in, from their issues and what their worktrees changed.
+          const building = rolesAt(p.roles(), "build").map((r) => r.name);
+          const apart = await apartFor({ db, project: p.project, config: p.config.dispatch.apart, lanes: p.config.dispatch.lanes, baseBranch: p.baseBranch, ready, builders: db.liveRuns(p.project).filter((r) => building.includes(r.role)), held: [...db.liveRuns(p.project).map((r) => r.issue), ...claimed], cache: touched, now });
+          aparts.set(p.project, apart);
+          const plan = planDispatch({ apart, mode: mode(p.project), cap: p.config.dispatch.maxAgents, ready, toPlan, live: [...new Set([...db.liveRuns(p.project).map((r) => r.issue), ...claimed])], waiting: places(p).waiting.filter((id) => !claimed.includes(id)), skipLabels: p.config.tracker.skipLabels, starting, machine, limits: limits(p), unblock, limit: dispatchHold(p, now), lanes });
           // The pull: while the queue is short, the top of the next list joins it, one issue a pass, live only.
           if (mode(p.project) === "live" && pullOn(p.project)) await pull(p, ready, toPlan).catch((e) => db.addEvent(p.project, null, "dispatcher", "pull.error", (e as Error).message));
           // What moves on its own, as the pipeline counts it: queued, with a run, or with a pull request waiting for the owner.
@@ -587,6 +595,7 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
         const next = shared.get(p.project);
         if (!next) continue;
         p.plan = { ...next, at: now, error: errors.get(p.project) ?? null };
+        noteApart(db, p.project, next, aparts.get(p.project), now);
         // Only new starts are held: nothing here touches a session that already runs.
         const holding = next.mode === "live" && next.held !== null && next.waiting.some((w) => w.wait?.now.kind === "hold");
         if (holding && !p.wasHolding) db.addEvent(p.project, null, "dispatcher", "dispatch.held", next.held!);

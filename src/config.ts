@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { z } from "zod";
 import { AGENT_CHOICES } from "./adapters/agents.ts";
 import { MACHINE_LIMITS } from "./core/dispatcher.ts";
+import { APART_MAX_MINUTES } from "./core/areas.ts";
 import { CLAUDE_EFFORTS, CODEX_EFFORTS, DEFAULT_TIERS, TIERS, type TierTable } from "./core/tiers.ts";
 import { repoPaths } from "./paths.ts";
 
@@ -145,6 +146,8 @@ export const ConfigSchema = z.object({
         .array(z.strictObject({ name: z.string().trim().min(1).max(40).regex(/^[a-z0-9][a-z0-9-]*$/i, "a lane's name is letters, digits and dashes"), paths: z.array(z.string().trim().min(1).max(200)).min(1).max(50) }))
         .max(20)
         .default([]),
+      /** Builders kept apart (`src/core/areas.ts`): a ready issue in an area a live builder is in lets other ready work start first, for `maxWaitMinutes` at most. `on: false` turns it off. */
+      apart: z.strictObject({ on: z.boolean().default(true), maxWaitMinutes: z.number().int().min(1).max(1440).default(APART_MAX_MINUTES) }).prefault({}),
     })
     .prefault({}),
   roles: z

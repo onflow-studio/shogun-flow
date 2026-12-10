@@ -1,4 +1,5 @@
 import { issueOrder, issueRef } from "./outcome.ts";
+import { type Apart, apartWords, crowdedBy, waitedOut } from "./areas.ts";
 import { type Lane, type LaneHold, lanesOf, laneWait } from "./lanes.ts";
 import type { Issue, Run } from "./types.ts";
 
@@ -50,6 +51,8 @@ export interface DispatchInput {
   unblock?: Record<string, string[]>;
   /** The project's serial lanes and who holds each now (`laneHeld`): an issue whose plan names a held lane waits. */
   lanes?: { lanes: Lane[]; held: LaneHold[] };
+  /** The live builders' areas and the queued issues' (`src/core/areas.ts`): a build in an area a builder is in lets other ready work start first. */
+  apart?: Apart;
 }
 
 /** What holds an issue now. */
@@ -59,6 +62,7 @@ export type WaitNow =
   | { kind: "blockers"; ids: string[] }
   | { kind: "children"; ids: string[] }
   | { kind: "lane"; text: string }
+  | { kind: "area"; text: string; by: string }
   | { kind: "limit"; text: string }
   | { kind: "hold"; text: string }
   | { kind: "cap"; cap: number }
@@ -141,7 +145,7 @@ function nowWords(now: WaitNow): string {
     case "label": return `labelled ${now.label}`;
     case "blockers": return `waits for ${refs(now.ids)}`;
     case "children": return `waits for its sub-issues (${refs(now.ids)})`;
-    case "lane": case "limit": case "hold": return now.text;
+    case "lane": case "area": case "limit": case "hold": return now.text;
     case "cap": return `the cap of ${now.cap} is reached`;
     case "machine-cap": return `the machine's cap of ${now.cap} is reached`;
   }
@@ -243,30 +247,59 @@ export function planDispatch(input: DispatchInput): DispatchPlan {
   const planning = new Set(plan.planning);
   // The lanes held now, and those the issues started on this pass take: two issues in one lane start one at a time.
   const holds = [...(input.lanes?.held ?? [])];
-  for (const issue of [...input.ready, ...toPlan].sort((a, b) => issueOrder(a.id, b.id))) {
-    const to = planning.has(issue.id) ? "plan" : "build";
+  // The builders at work, and those started on this pass: a build in one's area lets the other ready work go first.
+  const busy = [...(input.apart?.busy ?? [])];
+  const begin = (issue: Issue) => {
+    plan.start.push(issue);
+    free--;
+    if (planning.has(issue.id)) return;
+    if (input.lanes) for (const name of lanesOf(issue, input.lanes.lanes)) if (!holds.some((h) => h.name === name)) holds.push({ name, pr: null, issue: issue.id });
+    if (input.apart) busy.push({ issue: issue.id, areas: input.apart.areas[issue.id] ?? [] });
+  };
+  /** What holds the issue now, a free place aside: null when only a place could. */
+  const heldBy = (issue: Issue, to: Wait["to"]): WaitNow | null => {
     // Only building waits on other issues: a plan can be written in any order. What will hold the build is still said.
     const hold = buildHold(issue, input.unblock?.[issue.id]);
-    const then = to === "plan" ? { blockers: blockersOf(issue, input.unblock?.[issue.id]), children: childrenOf(issue) } : { blockers: [], children: [] };
     const lane = to === "plan" || !input.lanes ? null : laneWait(issue, input.lanes.lanes, holds);
     const skipped = skipLabel(issue, input.skipLabels);
-    const now: WaitNow | null = live.has(issue.id) ? { kind: "run" }
+    return live.has(issue.id) ? { kind: "run" }
       : skipped ? { kind: "label", label: skipped }
       : to === "build" && hold ? hold
       : lane ? { kind: "lane", text: lane }
       : input.limit ? { kind: "limit", text: input.limit }
       : held ? { kind: "hold", text: held }
-      : free === 0 ? { kind: "cap", cap: input.cap }
       : null;
-    if (now) {
-      const wait: Wait = { to, now, then };
-      plan.waiting.push({ issue, reason: waitWords(wait), wait });
-    } else {
-      plan.start.push(issue);
-      free--;
-      if (input.lanes && !planning.has(issue.id)) for (const name of lanesOf(issue, input.lanes.lanes)) if (!holds.some((h) => h.name === name)) holds.push({ name, pr: null, issue: issue.id });
+  };
+  const thenOf = (issue: Issue, to: Wait["to"]): Wait["then"] => (to === "plan" ? { blockers: blockersOf(issue, input.unblock?.[issue.id]), children: childrenOf(issue) } : { blockers: [], children: [] });
+  const wait = (issue: Issue, to: Wait["to"], now: WaitNow) => {
+    const w: Wait = { to, now, then: thenOf(issue, to) };
+    plan.waiting.push({ issue, reason: waitWords(w), wait: w });
+  };
+  /** The live builder in the issue's area, while the issue has not been passed over for too long. */
+  const crowd = (issue: Issue) => (input.apart && !waitedOut(issue.id, input.apart) ? crowdedBy(issue.id, input.apart.areas[issue.id] ?? [], busy) : null);
+  // First the issues no builder is near, oldest first; one in a builder's area is set aside until they have had their turn.
+  const aside: Issue[] = [];
+  const passed: Issue[] = [];
+  for (const issue of [...input.ready, ...toPlan].sort((a, b) => issueOrder(a.id, b.id))) {
+    const to = planning.has(issue.id) ? "plan" : "build";
+    const now: WaitNow | null = heldBy(issue, to) ?? (free === 0 ? { kind: "cap", cap: input.cap } : null);
+    if (now) wait(issue, to, now);
+    else if (to === "build" && crowd(issue)) aside.push(issue);
+    else {
+      begin(issue);
+      if (aside.length) passed.push(issue);
     }
   }
+  // Then those set aside take what places are left. One that other work went ahead of, and now has no place, says so.
+  for (const issue of aside) {
+    const now = heldBy(issue, "build");
+    const by = crowd(issue);
+    if (now) wait(issue, "build", now);
+    else if (free > 0) begin(issue);
+    else if (by && passed.some((p) => issueOrder(issue.id, p.id) < 0)) wait(issue, "build", { kind: "area", text: apartWords(by), by: by.issue });
+    else wait(issue, "build", { kind: "cap", cap: input.cap });
+  }
+  plan.waiting.sort((a, b) => issueOrder(a.issue.id, b.issue.id));
   return plan;
 }
 
