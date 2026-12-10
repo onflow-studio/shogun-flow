@@ -265,6 +265,14 @@ export function proposalCardText(p: IssueProposal, title: string | null): { ques
   return { question: `${head}\nThe product manager proposes to ${p.what}.`, detail: `${p.why}${p.titles.length ? `\n\nPieces:\n${p.titles.map((t) => `- ${t}`).join("\n")}` : ""}` };
 }
 
+/** An open suggestion nobody answered lapses once it is this old: the product manager makes it again if it still holds. */
+export const SUGGESTION_LAPSE_MS = 14 * 86_400_000;
+
+/** Whether an open suggestion has waited past `SUGGESTION_LAPSE_MS` without an answer. */
+export function lapsed(card: Pick<Card, "ts">, now: number): boolean {
+  return now - card.ts >= SUGGESTION_LAPSE_MS;
+}
+
 /** Whether a move is accepted on its own after the wait: harmless, old enough, and not on a pattern the owner wants asked every time. */
 export function autoAccepts(p: Pick<IssueProposal, "move">, card: Pick<Card, "ts">, askedEveryTime: (pattern: string) => boolean, now: number): boolean {
   if (!HARMLESS.includes(p.move)) return false;

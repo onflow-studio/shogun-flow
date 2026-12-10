@@ -659,6 +659,11 @@ export class Db {
     return (this.db.prepare("SELECT * FROM cards WHERE kind = 'suggestion' AND status = 'open' AND project = ? ORDER BY id").all(project) as Row[]).map(card);
   }
 
+  /** Whether the owner rejected a suggestion of these very words in the project: it is not made again. */
+  suggestionRejected(project: string, question: string): boolean {
+    return this.db.prepare("SELECT 1 FROM cards WHERE kind = 'suggestion' AND status = 'dismissed' AND answer = 'reject' AND project = ? AND question = ? LIMIT 1").get(project, question) !== undefined;
+  }
+
   /** The owner's open tasks in a project, snoozed ones too, oldest first: what the sync with the tracker's open issues reads. */
   taskCards(project: string): Card[] {
     return (this.db.prepare("SELECT * FROM cards WHERE kind = 'task' AND status = 'open' AND project = ? ORDER BY id").all(project) as Row[]).map(card);

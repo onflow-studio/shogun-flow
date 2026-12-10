@@ -18,6 +18,7 @@ import { grantChoices } from "../src/core/grants.ts";
 import { RECOMMENDED_AFTER_MS } from "../src/core/rules.ts";
 import { REPORT_CHOICES } from "../src/core/report-answer.ts";
 import { parseRole } from "../src/core/roles.ts";
+import { SUGGESTION_LAPSE_MS } from "../src/core/proposals.ts";
 import { REREAD_WAIT_MS, agentSetupFiles, CARRY_ON_MAX, carryOnDelay, depsLine, fixFirst, keptForOwner, NO_CHECKS_MS, ownClaudeDir, RunManager, type RunDeps } from "../src/core/runs.ts";
 import { type BaseChecks, type Checks, type CodeHost, DEPS_LENT, type DeployRun, type Issue, type MergeMethod, type PrState, type Run, type Sessions, type Tracker, type Typing, type Workspace } from "../src/core/types.ts";
 import { holdOf } from "../src/inbox.ts";
@@ -5465,6 +5466,28 @@ describe("roles on a trigger", () => {
     expect(tracker.log.filter((l) => l.startsWith("mark "))).toEqual(["mark 12 plan", "mark 34 plan"]);
   });
 
+  it("never makes a suggestion the owner rejected again in the same words, and lets an unanswered one lapse", async () => {
+    await runs.propose("PROPOSE build #12: it blocks the goal\nPROPOSE wont-do #34: nobody asked", null);
+    const [build, drop] = db.suggestionCards("acme/widgets");
+    runs.rejectProposal(build!.id);
+    // The same move on the same issue, whatever the reason given, is the same words on the card.
+    expect(await runs.propose("PROPOSE build #12: another reason", null)).toEqual([]);
+    expect((await runs.propose("PROPOSE plan #12: write it up first", null)).map((p) => p.what)).toEqual(["queue #12 to plan"]);
+    expect(db.suggestionCards("acme/widgets").map((c) => c.question.split("\n")[1])).toEqual(["The product manager proposes to mark #34 as won't do.", "The product manager proposes to queue #12 to plan."]);
+    expect(db.activity(["acme/widgets"], { kind: "cards", limit: 20 }).events.filter((e) => e.type === "proposal.skipped").map((e) => e.summary)).toEqual(["queue #12 to build was not suggested again: the owner rejected it"]);
+    // An unanswered one lapses after two weeks; a younger one stays.
+    const plan = db.suggestionCards("acme/widgets")[1]!;
+    await runs.autoAcceptProposals(drop!.ts + SUGGESTION_LAPSE_MS - 60_000);
+    expect(db.suggestionCards("acme/widgets")).toHaveLength(2);
+    await runs.autoAcceptProposals(plan.ts + SUGGESTION_LAPSE_MS);
+    expect(db.getCard(drop!.id)).toMatchObject({ status: "dismissed", answer: "lapsed" });
+    expect(db.suggestionCards("acme/widgets")).toEqual([]);
+    expect(tracker.log.filter((l) => l.startsWith("mark ") || l.startsWith("close "))).toEqual([]);
+    expect(db.activity(["acme/widgets"], { kind: "cards", limit: 20 }).events.filter((e) => e.type === "proposal.lapsed").map((e) => e.summary)).toContain("lapsed after 14 d without an answer: mark #34 as won't do");
+    // What lapsed was never refused: the product manager may make it again.
+    expect((await runs.propose("PROPOSE wont-do #34: still nobody", null)).map((p) => p.what)).toEqual(["mark #34 as won't do"]);
+  });
+
   it("a role on the project that ends with PROPOSE lines opens one card per move; accept writes the tracker, reject moves nothing", async () => {
     extraRoles = [role("product-manager", "every 6h")];
     await runs.monitor();
@@ -6855,6 +6878,8 @@ describe("a builder that only waits for other work of the project", () => {
 describe("a ready issue stuck on a blocker nobody queued", () => {
   const BLOCKED: Issue = { ...ISSUE, blockedBy: ["8"] };
   const stuck = (blockers = ["8"]) => [{ issue: { ...BLOCKED, blockedBy: blockers }, blockers }];
+  /** Another ready issue of the project, stuck too. */
+  const other = (blockers: string[]) => ({ issue: { ...ISSUE, id: "12", title: "Add a metrics endpoint", url: "https://github.com/acme/widgets/issues/12", blockedBy: blockers }, blockers });
   const open = () => db.openCards(undefined, "acme/widgets").filter((c) => c.kind === "stuck");
   /** Two passes that see it stuck: the first only notes it. */
   const twice = async (blockers?: string[]) => {
@@ -6869,17 +6894,17 @@ describe("a ready issue stuck on a blocker nobody queued", () => {
     await runs.stuck(stuck());
     const [card, ...more] = open();
     expect(more).toEqual([]);
-    expect(card).toMatchObject({ run_id: null, issue: "7", question: "#7 Add a health endpoint\nwaits for #8, which isn't queued. Queue #8 too, plan it first, or skip the wait?" });
+    expect(card).toMatchObject({ run_id: null, issue: null, question: "Waiting on #8, which isn't queued\n#7 waits for it. Queue it too, plan it first, or skip the wait?" });
     expect(card!.choices.map((c) => c.label)).toEqual(["queue #8 too", "plan it first", "skip the wait", "wait for…"]);
     expect(card!.choices[3]).toMatchObject({ takesText: true });
-    expect(card!.detail).toBe("https://github.com/acme/widgets/issues/7\n\n#8 Add a version endpoint\nhttps://github.com/acme/widgets/issues/8");
-    expect(db.activity(["acme/widgets"], { kind: "cards", limit: 5 }).events.map((e) => e.summary)).toEqual(["stuck: #7 Add a health endpoint: waits for #8, which isn't queued. Queue #8 too, plan it first, or skip the wait?"]);
+    expect(card!.detail).toBe("#8 Add a version endpoint\nhttps://github.com/acme/widgets/issues/8\nholds up:\n- #7 Add a health endpoint");
+    expect(db.activity(["acme/widgets"], { kind: "cards", limit: 5 }).events.map((e) => e.summary)).toEqual(["stuck: Waiting on #8, which isn't queued: #7 waits for it. Queue it too, plan it first, or skip the wait?"]);
   });
 
   it("offers no plan without a planner", async () => {
     deps.settings = () => ({ permissions: "auto", model: null, off: [...off(), "planner"], merge });
     await twice();
-    expect(open()[0]).toMatchObject({ question: "#7 Add a health endpoint\nwaits for #8, which isn't queued. Queue #8 too, or skip the wait?" });
+    expect(open()[0]).toMatchObject({ question: "Waiting on #8, which isn't queued\n#7 waits for it. Queue it too, or skip the wait?" });
     expect(open()[0]!.choices.map((c) => c.label)).toEqual(["queue #8 too", "skip the wait", "wait for…"]);
   });
 
@@ -7020,14 +7045,114 @@ describe("a ready issue stuck on a blocker nobody queued", () => {
     expect(db.activity(["acme/widgets"], { kind: "cards", limit: 1 }).events.map((e) => e.summary)).toEqual(["#7 is no longer stuck: what it waited for was queued or closed"]);
   });
 
-  it("asks a dismissed card again only when the issue gets stuck again or its blockers change", async () => {
+  it("never asks again about a blocker whose card the owner dismissed, for any issue, and asks only about a new one", async () => {
     await twice();
     runs.dismiss(open()[0]!.id);
     await twice();
     expect(open()).toEqual([]);
+    // Another issue waiting on the dismissed blocker is no new question.
+    await runs.stuck([...stuck(), other(["8"])]);
+    await runs.stuck([...stuck(), other(["8"])]);
+    expect(open()).toEqual([]);
     await twice(["8", "9"]);
-    expect(open()[0]!.choices.map((c) => c.label)).toEqual(["queue #8 and #9 too", "plan them first", "skip the wait", "wait for…"]);
-    expect(open()[0]!.question).toBe("#7 Add a health endpoint\nwaits for #8 and #9, which aren't queued. Queue #8 and #9 too, plan them first, or skip the wait?");
+    expect(open()[0]!.choices.map((c) => c.label)).toEqual(["queue #9 too", "plan it first", "skip the wait", "wait for…"]);
+    expect(open()[0]!.question).toBe("Waiting on #9, which isn't queued\n#7 waits for it. Queue it too, plan it first, or skip the wait?");
+    // Once the dismissed blocker is no longer missing it is forgotten: missing again, it is asked again.
+    runs.dismiss(open()[0]!.id);
+    await runs.stuck([]);
+    await twice();
+    expect(open()).toHaveLength(1);
+  });
+
+  it("asks once for every issue of the project: the blockers, and under each the issues it holds up", async () => {
+    const all = [...stuck(["8", "9"]), other(["8"])];
+    await runs.stuck(all);
+    await runs.stuck(all);
+    const [card, ...more] = open();
+    expect(more).toEqual([]);
+    expect(card!.question).toBe("Waiting on #8 and #9, which aren't queued\n#7 and #12 wait for them. Queue them too, plan them first, or skip the wait?");
+    expect(card!.choices.map((c) => c.label)).toEqual(["queue #8 and #9 too", "plan them first", "skip the wait", "wait for…"]);
+    expect(card!.detail).toBe("#8 Add a version endpoint\nhttps://github.com/acme/widgets/issues/8\nholds up:\n- #7 Add a health endpoint\n- #12 Add a metrics endpoint\n\n#9\nholds up:\n- #7 Add a health endpoint");
+  });
+
+  it("writes the open card again in place when what is missing changes, and closes it when nothing is", async () => {
+    await twice();
+    const card = open()[0]!;
+    await twice(["8", "9"]);
+    expect(open().map((c) => c.id)).toEqual([card.id]);
+    expect(open()[0]!.question).toBe("Waiting on #8 and #9, which aren't queued\n#7 waits for them. Queue them too, plan them first, or skip the wait?");
+    expect(open()[0]!.choices[0]!.label).toBe("queue #8 and #9 too");
+    await runs.stuck([...stuck(["9"]), other(["9"])]);
+    await runs.stuck([...stuck(["9"]), other(["9"])]);
+    expect(open().map((c) => [c.id, c.question.split("\n")[1]])).toEqual([[card.id, "#7 and #12 wait for it. Queue it too, plan it first, or skip the wait?"]]);
+    expect(db.activity(["acme/widgets"], { kind: "cards", limit: 9 }).events.map((e) => e.type)).toEqual(["card.updated", "card.updated", "card.updated", "card"]);
+    await runs.stuck([]);
+    expect(db.getCard(card.id)).toMatchObject({ status: "dismissed", answer: "no longer stuck" });
+    expect(db.activity(["acme/widgets"], { kind: "cards", limit: 1 }).events.map((e) => e.summary)).toEqual(["#7 and #12 are no longer stuck: what they waited for was queued or closed"]);
+  });
+
+  it("applies the answer to every issue the card covers: each blocker queued once, each wait skipped", async () => {
+    const all = [...stuck(["8", "9"]), other(["8"])];
+    await runs.stuck(all);
+    await runs.stuck(all);
+    await runs.answer(open()[0]!.id, { option: 0 });
+    expect(tracker.log).toEqual(["mark 8 ready", "mark 9 ready"]);
+    expect(db.activity(["acme/widgets"], { kind: "labels", limit: 5 }).events.map((e) => e.summary)).toEqual(["queued #8, #9 to build: #7 and #12 wait for them"]);
+    expect(open()).toEqual([]);
+    await runs.stuck(all);
+    await runs.stuck(all);
+    await runs.answer(open()[0]!.id, { option: 2 });
+    expect(runs.unblock()).toEqual({ "7": ["8", "9"], "12": ["8"] });
+    expect(open()).toEqual([]);
+  });
+
+  it("remembers a skipped wait: when another blocker appears, only that one is asked about", async () => {
+    await twice();
+    await runs.answer(open()[0]!.id, { option: 2 });
+    const held = planDispatch({ mode: "live", cap: 1, ready: [{ ...BLOCKED, blockedBy: ["8", "9"] }], live: [], unblock: runs.unblock() });
+    await runs.stuck(stuckOn(held, new Set(), runs.unblock()));
+    await runs.stuck(stuckOn(held, new Set(), runs.unblock()));
+    expect(open()[0]!.question).toBe("Waiting on #9, which isn't queued\n#7 waits for it. Queue it too, plan it first, or skip the wait?");
+  });
+
+  it("answers for one issue alone when asked to: the card stays open for the rest, written again on the next pass", async () => {
+    const all = [...stuck(), other(["8"])];
+    await runs.stuck(all);
+    await runs.stuck(all);
+    const card = open()[0]!;
+    await expect(runs.answer(card.id, { option: 2, issue: "99" })).rejects.toThrow("#99 is not on this card");
+    await runs.answer(card.id, { option: 2, issue: "12" });
+    expect(runs.unblock()).toEqual({ "12": ["8"] });
+    expect(open().map((c) => c.id)).toEqual([card.id]);
+    await runs.stuck(stuck());
+    expect(open().map((c) => [c.id, c.question.split("\n")[1]])).toEqual([[card.id, "#7 waits for it. Queue it too, plan it first, or skip the wait?"]]);
+    await runs.answer(card.id, { option: 2 });
+    expect(runs.unblock()).toEqual({ "7": ["8"], "12": ["8"] });
+    expect(db.getCard(card.id)).toMatchObject({ status: "answered", answer: "skip the wait" });
+  });
+
+  it("parks every issue the card covers on what the owner typed", async () => {
+    const all = [...stuck(), other(["8"])];
+    await runs.stuck(all);
+    await runs.stuck(all);
+    await runs.answer(open()[0]!.id, { text: "wait until 2030-01-02" });
+    expect(tracker.log).toEqual(["mark 7 waiting", "mark 12 waiting"]);
+    expect(runs.parks().map((p) => p.issue).sort()).toEqual(["12", "7"]);
+    expect(open()).toEqual([]);
+  });
+
+  it("folds an older build's cards, one per issue, into the one card, keeping what the owner dismissed", async () => {
+    const old = (issue: string) => db.openCard({ project: "acme/widgets", run_id: null, issue, kind: "stuck", question: `#${issue} waits` });
+    const [a, b] = [old("7"), old("12")];
+    db.setSetting("acme/widgets:stuck:7", JSON.stringify({ blockers: ["8"], card: a.id }));
+    db.setSetting("acme/widgets:stuck:12", JSON.stringify({ blockers: ["9"], card: b.id }));
+    db.closeCard(b.id, "dismissed", null);
+    await runs.stuck([...stuck(), other(["8", "9"])]);
+    expect(db.getCard(a.id)).toMatchObject({ status: "dismissed", answer: "replaced" });
+    expect(db.settingsLike("acme/widgets:stuck:")).toEqual([]);
+    expect(open().map((c) => c.question.split("\n")[0])).toEqual(["Waiting on #8, which isn't queued"]);
+    await runs.stuck([...stuck(), other(["8", "9"])]);
+    expect(open().map((c) => c.question.split("\n")[1])).toEqual(["#7 and #12 wait for it. Queue it too, plan it first, or skip the wait?"]);
   });
 
   it("tells the phone on open and again once the card is a day old, once", async () => {

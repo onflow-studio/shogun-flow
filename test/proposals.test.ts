@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { AUTO_ACCEPT_MS, autoAccepts, BODY_MAX, BRIEFING_MAX, fileRefusal, GOAL_MAX, moveLine, moveWords, parseBriefing, parseGoal, parseProposals, proposalCardText, proposalsByIssue, TITLE_MAX, withoutProposals, withRank } from "../src/core/proposals.ts";
+import { AUTO_ACCEPT_MS, autoAccepts, lapsed, SUGGESTION_LAPSE_MS, BODY_MAX, BRIEFING_MAX, fileRefusal, GOAL_MAX, moveLine, moveWords, parseBriefing, parseGoal, parseProposals, proposalCardText, proposalsByIssue, TITLE_MAX, withoutProposals, withRank } from "../src/core/proposals.ts";
 
 describe("the product manager's proposals", () => {
   it("reads the PROPOSE lines of a report, in every form, one per issue", () => {
@@ -138,6 +138,12 @@ describe("the product manager's proposals", () => {
     expect(autoAccepts({ move: "next" }, old, (pattern) => pattern === "proposal: next", now)).toBe(false);
     expect(autoAccepts({ move: "later" }, old, (pattern) => pattern === "proposal: next", now)).toBe(true);
     for (const move of ["wont-do", "duplicate", "split"] as const) expect(autoAccepts({ move }, old, never, now)).toBe(false);
+  });
+
+  it("lets an open suggestion lapse once it has waited two weeks", () => {
+    expect(SUGGESTION_LAPSE_MS).toBe(14 * 86_400_000);
+    expect(lapsed({ ts: 1000 }, 1000 + SUGGESTION_LAPSE_MS - 1)).toBe(false);
+    expect(lapsed({ ts: 1000 }, 1000 + SUGGESTION_LAPSE_MS)).toBe(true);
   });
 
   it("groups the open proposals by issue for the Planning page, leaving HR's own out", () => {
