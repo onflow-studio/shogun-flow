@@ -52,9 +52,10 @@ describe("doctor", () => {
     expect(printed.map((c) => [c.name, c.ok])).toEqual([
       ["node", true],
       ["cto", true],
+      ["daemon log", true],
       ["config", false],
     ]);
-    expect(printed[2]!.detail).toContain("shogun.config.json is not valid JSON");
+    expect(printed[3]!.detail).toContain("shogun.config.json is not valid JSON");
     expect(process.exitCode).toBe(1);
   });
 

@@ -2,8 +2,9 @@
 // did nothing start in the last hour" is answered without the database. The daemon writes it itself,
 // however it was started; the service points the process's own output at the same file, so a crash
 // lands there too. Never a secret: no token, topic or environment value is ever passed in.
-import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { appendFileSync, mkdirSync } from "node:fs";
+import { basename, dirname } from "node:path";
+import { generation, lastGeneration, LOG_KEEP, LOG_MAX_BYTES, logSize, rotateLog, tailBytes } from "./log-rotate.ts";
 import { placesWords, type DispatchPlan } from "./core/dispatcher.ts";
 import { issueRef } from "./core/outcome.ts";
 
@@ -46,19 +47,46 @@ export function formatEntry(at: Date, text: string): string {
   return [`${at.toISOString()} ${first}`, ...rest.map((l) => `    ${l}`)].join("\n") + "\n";
 }
 
+/** The log's size is read from the disk again after this many lines: the service's own output lands in the file too, uncounted. */
+const SIZE_EVERY = 200;
+
 export class FileLog implements Log {
+  /** The log's size as far as this writer knows: read at the first line, counted after, read again every `SIZE_EVERY` lines. */
+  private size: number | null = null;
+  private lines = 0;
+
   constructor(
     readonly path: string,
     private readonly now: () => Date = () => new Date(),
+    /** When the log is rotated and how many generations stay (`src/log-rotate.ts`); `maxBytes: 0` never rotates. */
+    private readonly keep: { maxBytes?: number; keep?: number } = {},
   ) {}
 
   line(text: string): void {
     try {
       mkdirSync(dirname(this.path), { recursive: true });
-      appendFileSync(this.path, formatEntry(this.now(), text));
+      const entry = formatEntry(this.now(), text);
+      appendFileSync(this.path, entry);
+      this.grew(Buffer.byteLength(entry));
     } catch {
       /* a log that cannot be written never stops the daemon */
     }
+  }
+
+  /** Rotates the log once it is large enough, and says so in the new one. */
+  private grew(bytes: number): void {
+    const max = this.keep.maxBytes ?? LOG_MAX_BYTES;
+    if (max <= 0) return;
+    if (this.size === null || ++this.lines % SIZE_EVERY === 0) this.size = logSize(this.path);
+    else this.size += bytes;
+    if (this.size < max) return;
+    const keep = this.keep.keep ?? LOG_KEEP;
+    try {
+      if (rotateLog(this.path, { maxBytes: max, keep })) appendFileSync(this.path, formatEntry(this.now(), `log: rotated at ${Math.round(max / 1024 / 1024) || "under 1"} MB; the earlier lines are in ${basename(generation(this.path, 1))}, ${keep} such files are kept`));
+    } catch {
+      /* a log that cannot be rotated grows: the next line tries again */
+    }
+    this.size = logSize(this.path);
   }
 
   /** The last expected error written from each place, and when. */
@@ -79,19 +107,23 @@ export class FileLog implements Log {
   }
 }
 
-/** The last `n` entries of the log (an entry's indented lines go with it); none when there is no file yet. */
+/**
+ * The last `n` entries of the log (an entry's indented lines go with it); none when there is no file yet.
+ * Only the log's end is read, never the whole file, and a log just rotated is read with the newest
+ * generation before it, so the tail is whole on both sides of a rotation.
+ */
 export function tailLog(path: string, n = 20): string[] {
-  if (!existsSync(path)) return [];
-  let text: string;
-  try {
-    text = readFileSync(path, "utf8");
-  } catch {
-    return [];
-  }
-  const lines = text.trimEnd().split("\n").filter((l) => l !== "");
-  let start = lines.length;
-  for (let entries = 0; start > 0 && entries < n; start--) if (!lines[start - 1]!.startsWith("    ")) entries++;
-  return lines.slice(start);
+  const last = (text: string): { lines: string[]; entries: number } => {
+    const lines = text.trimEnd().split("\n").filter((l) => l !== "");
+    let start = lines.length;
+    let entries = 0;
+    for (; start > 0 && entries < n; start--) if (!lines[start - 1]!.startsWith("    ")) entries++;
+    return { lines: lines.slice(start), entries };
+  };
+  const now = last(tailBytes(path));
+  if (now.entries >= n) return now.lines;
+  const before = lastGeneration(path);
+  return before ? last(`${before.trimEnd()}\n${now.lines.join("\n")}`).lines : now.lines;
 }
 
 /** Events the agent's session reports as it works, left out of the log: what the daemon decided is what it keeps. */

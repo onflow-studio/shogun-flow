@@ -17,6 +17,7 @@ import { addExample, listExamples } from "./examples.ts";
 import { addProject, ctoOf, type HomeConfig, HomeConfigSchema, homePaths, loadHome, removeProject, saveHome } from "./home.ts";
 import { BUILT_IN_ROLES, EXAMPLE_ROLES, packageVersion, PKG_ROOT, repoPaths } from "./paths.ts";
 import { tailLog } from "./log.ts";
+import { logCheck } from "./log-rotate.ts";
 import { lastProbe, probeCheck } from "./probe.ts";
 import { secretStore } from "./secrets.ts";
 import { installService, SERVICE_ENV, serviceLine, serviceStatus, uninstallService } from "./service.ts";
@@ -294,6 +295,7 @@ export async function main(args: string[]): Promise<void> {
       const base = config ? baseAgent(config.agent.kind) : "claude";
       checks.push(ctoCheck(ctoOf(loadHome()).on, roles, config ? rolesOff(config, roles) : [], (agent) => !!(agents as Record<string, { oneShotLaunch?: unknown }>)[agent ?? base]?.oneShotLaunch));
     }
+    checks.push(logCheck(homePaths().log));
     const repo = await repoRoot(process.cwd());
     if (repo) {
       try {
