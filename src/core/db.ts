@@ -5,7 +5,7 @@ import { type ActivityKind, type ActivityRow, KIND_TYPES, PLUMBING, searchedNumb
 import { sampleMinute, type UsageSample } from "./accounts.ts";
 import type { BedrockTokens } from "./bedrock.ts";
 import { type Sample, thin } from "./metrics.ts";
-import { HELD, LIVE, MERGE_QUEUED, type Card, type CardKind, type Choice, type EventRow, type ChatKind, type HrMessage, type FinishedRun, type MergedPr, type ReportState, type RoleStats, type Run, type SessionUsage, type ShippedRow, type TokenStats, type TouchStats, type TriageRule, type TriageVerdict, type Usage } from "./types.ts";
+import { HELD, LIVE, MERGE_QUEUED, OWNER_WAITS, type Card, type CardKind, type Choice, type EventRow, type ChatKind, type HrMessage, type FinishedRun, type MergedPr, type ReportState, type RoleStats, type Run, type SessionUsage, type ShippedRow, type TokenStats, type TouchStats, type TriageRule, type TriageVerdict, type Usage } from "./types.ts";
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS runs (
@@ -170,6 +170,17 @@ export class Db {
   /** Live runs, of one project or of every one. */
   liveRuns(project?: string): Run[] {
     return (this.db.prepare(`SELECT * FROM runs WHERE status IN (${LIVE.map(() => "?").join(",")}) AND (? IS NULL OR project = ?) ORDER BY started_at`).all(...LIVE, project ?? null, project ?? null) as Row[]).map(run);
+  }
+
+  /**
+   * The live runs that wait for the owner: the agent is not at work (`idle`, or `waiting` on its card) and a card that
+   * only the owner's answer closes is open on the run (`OWNER_WAITS`), snoozed or not; one triage still reads is not
+   * the owner's yet. They take no place under a cap: the answer puts the run back to work, and it counts again.
+   */
+  waitingRuns(project?: string): Run[] {
+    return (this.db
+      .prepare(`SELECT * FROM runs WHERE status IN ('idle', 'waiting') AND (? IS NULL OR project = ?) AND EXISTS (SELECT 1 FROM cards WHERE cards.run_id = runs.id AND cards.status = 'open' AND cards.kind IN (${OWNER_WAITS.map(() => "?").join(",")})) ORDER BY started_at`)
+      .all(project ?? null, project ?? null, ...OWNER_WAITS) as Row[]).map(run);
   }
 
   /** Every run on a pull request, oldest first. */

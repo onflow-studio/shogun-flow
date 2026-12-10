@@ -1116,7 +1116,7 @@ export function Settings({ state, tab: asked, onError, layout = "tabs", sections
 
     dispatch: () => (
       <Panel {...head("dispatch")}>
-        <Text path="dispatch.maxAgents" value={d("dispatch.maxAgents")} error={errors["dispatch.maxAgents"]} onChange={set} label="agents at once" hint="this project's cap on live runs, 1 to 20" def={defaults.dispatch.maxAgents} />
+        <Text path="dispatch.maxAgents" value={d("dispatch.maxAgents")} error={errors["dispatch.maxAgents"]} onChange={set} label="agents at once" hint="this project's cap on agents at work, 1 to 20; a run waiting for you holds no place" def={defaults.dispatch.maxAgents} />
         <Line label="machine-wide cap" hint={<>every project's runs together, 1 to 50, also on <a href="#/machine">the machine's settings</a> <Def value={view.homeDefaults.maxAgents} /></>} error={errors["home.maxAgents"]}>
           <input className="field w-56 max-md:w-full" aria-label="machine-wide cap" inputMode="numeric" value={cap} onChange={(e) => setCap(e.target.value)} />
         </Line>

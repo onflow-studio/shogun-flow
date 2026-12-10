@@ -28,7 +28,7 @@ import { runChecks, type Check, type Run } from "../checks.ts";
 import { ConfigSchema, deploySource, ensureDataDir, loadConfig, roleSwitchPatch, rolesOff, saveConfig, type Config } from "../config.ts";
 import { defaultEnvFile, editEnvFile, envFilePath, envFileView, envNameProblem, envValueProblem, tildePath } from "../envfile.ts";
 import type { Db } from "../core/db.ts";
-import type { DispatchPlan, Machine, MachineLimits, Mode } from "../core/dispatcher.ts";
+import { placesOf, type DispatchPlan, type Machine, type MachineLimits, type Mode } from "../core/dispatcher.ts";
 import { checkRole, HR_PREFIX, lineDiff, OWNERS_SETTINGS, ownersRole, ownersSettings, PM_PREFIX, settingPatch, type Chat, type HrChat, type PmChat } from "../core/hr.ts";
 import type { RuleProposal } from "../core/learn.ts";
 import { isOn, parseRole, rolesAt, triggerText, type Role } from "../core/roles.ts";
@@ -314,7 +314,7 @@ export function makeApi(d: ApiDeps): Hono {
         linearKey = { set: false, error: (e as Error).message };
       }
     }
-    const working = new Set(db.liveRuns(p.project).map((r) => r.issue)).size;
+    const working = placesOf(db.liveRuns(p.project), db.waitingRuns(p.project)).held.length;
     const machine = d.home().phone;
     return setupView({ config: p.config, plan: p.plan, working, checks: await cachedChecks(p, fresh), ...probeOf(p), ...(await secretFilesOf(p, fresh)), probeRunning: d.probe?.running() ?? false, phone: p.phone.check(), machinePhone: { set: phoneSetUp(d.secrets), on: machine.on, server: machine.server }, linearKey, started: isStarted(db, p.project), permissions: permissionsHere(db, p.project, p.config), autoMerge: autoMergeHere(db, p.project, p.config), localStack: localStackHere(db, p.project, p.config), unprotectedAcknowledged: unprotectedAcknowledged(db, p.project) });
   };
@@ -421,6 +421,7 @@ export function makeApi(d: ApiDeps): Hono {
       build: build(),
       maxAgents: d.maxAgents(),
       live: db.liveRuns().length,
+      waiting: db.waitingRuns().length,
       projects: d.projects().map((p) => ({ project: p.project, repo: p.repo, baseBranch: p.baseBranch, hue: hue(p), team: team(p), mode: d.mode(p.project), runs: db.liveRuns(p.project).length, cards: db.openCards(undefined, p.project).length })),
       problems: d.problems(),
     });
@@ -531,6 +532,7 @@ export function makeApi(d: ApiDeps): Hono {
       limit: projects.map((p) => limitOf(p, now)?.line ?? null).find(Boolean) ?? null,
       maxAgents: d.maxAgents(),
       live: db.liveRuns().length,
+      waiting: db.waitingRuns().length,
       runs: projects.flatMap((p) => db.liveRuns(p.project)),
       machine: projects[0] ? d.machine(projects[0]) : null,
       tokensToday: total,
@@ -586,7 +588,7 @@ export function makeApi(d: ApiDeps): Hono {
       now,
       sentence,
       limit: projects.map((p) => limitOf(p, now)?.line ?? null).find(Boolean) ?? null,
-      machine: { live: db.liveRuns().length, cap: d.maxAgents(), tokens, problems: d.problems() },
+      machine: { live: db.liveRuns().length, waiting: db.waitingRuns().length, cap: d.maxAgents(), tokens, problems: d.problems() },
       projects: pulses.map((p, k) => {
         const s = projects[k]!;
         return {
@@ -965,6 +967,7 @@ export function makeApi(d: ApiDeps): Hono {
       machine: d.machine(p),
       plan: p.plan,
       runs: live,
+      waiting: db.waitingRuns(p.project).length,
       recent,
       touches: [7, 30].map((days) => db.touchStats(days, Date.now(), p.project)),
       tokens: [7, 30].map((days) => db.tokenStats(days, Date.now(), p.project)),

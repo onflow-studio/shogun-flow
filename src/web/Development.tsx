@@ -90,7 +90,7 @@ export function Development({ state, openId, tick, roleIndex, onError }: { state
   return (
     <div className="flex h-full min-h-0">
       <div className={`min-w-0 flex-1 overflow-auto ${openId ? "max-lg:hidden" : ""}`}>
-        <Section title={`working · ${state.runs.length} of ${state.settings.maxAgents}`}>
+        <Section title={`working · ${state.runs.length - (state.waiting ?? 0)} of ${state.settings.maxAgents}${state.waiting ? `, ${state.waiting} waiting for you` : ""}`}>
           {state.runs.length ? state.runs.map((r) => <LiveRow key={r.id} run={r} open={r.id === openId} compact={!!openId} roleIndex={roleIndex(r.role)} onError={onError} />) : <Empty title="nothing running" hint={dry ? "the project is off: switch it to live to start the queue" : queued.length ? `label an issue \`${state.settings.readyLabel}\` to start one` : <QueueHint readyLabel={state.settings.readyLabel} />} docs="what-it-does" />}
         </Section>
 

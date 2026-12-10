@@ -9,6 +9,7 @@ import { heartbeatText } from "./heartbeat.ts";
 import { Def, Line, OnOff, Panel, Secret, ServiceRow } from "./Settings.tsx";
 import { Ago, Button, Orb } from "./ui.tsx";
 import { AccountsPanel } from "./Accounts.tsx";
+import { placesWords } from "../core/dispatcher.ts";
 import { loopLine } from "../core/loops.ts";
 import { del } from "./api.ts";
 
@@ -277,14 +278,14 @@ export function PhonePanel({ id, title = "Phone", about = "a push to your phone 
 
 /** The machine's own settings, for every project: the phone, the cap, the port, whether the daemon is kept running. */
 /** The daemon as the status line used to say it: how many agents work out of the cap, and how long it has run. */
-function DaemonLine({ overview }: { overview: Pick<OverviewData, "live" | "maxAgents" | "startedAt"> | null }) {
+function DaemonLine({ overview }: { overview: Pick<OverviewData, "live" | "waiting" | "maxAgents" | "startedAt"> | null }) {
   const now = useNow();
   if (!overview) return null;
   return (
     <Line label="the daemon" hint="agents at work over every project, out of the machine's cap, and how long the daemon has run">
       <span className="flex items-center gap-2 text-13 text-muted" data-daemon>
-        {overview.live > 0 && <Orb state="working" label="agents at work" />}
-        <span>{overview.live} of {overview.maxAgents} working</span>
+        {overview.live - (overview.waiting ?? 0) > 0 && <Orb state="working" label="agents at work" />}
+        <span>{placesWords(overview.live - (overview.waiting ?? 0), overview.maxAgents, overview.waiting)}</span>
         <span>·</span>
         <span>{heartbeatText({ startedAt: overview.startedAt }, now)}</span>
       </span>
@@ -565,7 +566,7 @@ export function JarvisPanel({ view, onChanged, onError }: { view: MachineView; o
   );
 }
 
-export function Machine({ onError, overview = null, onTeam }: { onError(e: string): void; overview?: (Pick<OverviewData, "live" | "maxAgents" | "startedAt"> & { projects?: Array<Pick<ProjectRow, "project" | "team">> }) | null; onTeam?(project: string, team: string | null): void }) {
+export function Machine({ onError, overview = null, onTeam }: { onError(e: string): void; overview?: (Pick<OverviewData, "live" | "waiting" | "maxAgents" | "startedAt"> & { projects?: Array<Pick<ProjectRow, "project" | "team">> }) | null; onTeam?(project: string, team: string | null): void }) {
   const [view, setView] = useState<MachineView | null>(null);
   const [service, setService] = useState<ServiceView | null>(null);
   const [cap, setCap] = useState("");

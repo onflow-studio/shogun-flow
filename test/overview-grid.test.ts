@@ -141,7 +141,7 @@ describe("the live stage on the grid, while a project follows deploys", () => {
 
 describe("the overview's machine bar", () => {
   const machine = { loadPerCore: 2.5, freeMemory: 0.5, limits: { maxLoadPerCore: 2, minFreeMemory: 0.1 } };
-  const bar = (data: { live: number; maxAgents: number; machine: typeof machine | null }) => new DOMParser().parseFromString(renderToStaticMarkup(h(MachineBar, { data })), "text/html");
+  const bar = (data: { live: number; waiting?: number; maxAgents: number; machine: typeof machine | null }) => new DOMParser().parseFromString(renderToStaticMarkup(h(MachineBar, { data })), "text/html");
 
   it("pins agents, load and memory to the bottom, each with its number, its bar and its limit", () => {
     const d = bar({ live: 1, maxAgents: 4, machine });
@@ -160,6 +160,13 @@ describe("the overview's machine bar", () => {
     for (const g of ["agents", "load", "memory"]) expect(d.querySelector(`[data-gauge=${g}] .text-warning`), g).not.toBeNull();
     const calm = bar({ live: 1, maxAgents: 4, machine: { ...machine, loadPerCore: 0.5 } });
     expect(calm.querySelector(".text-warning")).toBeNull();
+  });
+
+  it("leaves the runs waiting for the owner out of the cap, and says how many wait", () => {
+    const d = bar({ live: 6, waiting: 4, maxAgents: 6, machine });
+    expect(d.querySelector("[data-gauge=agents]")!.textContent).toContain("2 of 6 working, 4 waiting for you");
+    expect(d.querySelector("[data-gauge=agents] .text-warning")).toBeNull();
+    expect(d.querySelector("[data-bar=agents]")!.getAttribute("aria-valuenow")).toBe("33");
   });
 
   it("keeps the agents when the machine was not measured", () => {

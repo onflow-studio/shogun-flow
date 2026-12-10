@@ -10,14 +10,14 @@ import { rollup } from "../src/adapters/github.ts";
 import { machineGauge } from "../src/adapters/machine.ts";
 import { ConfigSchema, deploySource, roleSwitchPatch, rolesOff } from "../src/config.ts";
 import { matchPath } from "../src/core/lanes.ts";
-import { heldReason, MACHINE_LIMITS, partsOn, placeHeld, planDispatch, shareCap, stuckOn } from "../src/core/dispatcher.ts";
+import { heldReason, MACHINE_LIMITS, partsOn, placeHeld, placesOf, placesWords, planDispatch, shareCap, stuckOn, unservedPlaces } from "../src/core/dispatcher.ts";
 import { branchFor, classifyMessage, classifyReview, classifySetup, findPr, followUps, messageTail, screenChoices, textQuestion } from "../src/core/outcome.ts";
 import { stackText } from "../src/core/stack.ts";
 import { portRange, rangePorts, slotRange, STACK_PORT_BASE, STACK_PORTS, STACK_SLOTS, stackEnv } from "../src/core/ports.ts";
 import { agentKinds, AUTO, baseAgent, expandKinds, promptFor, splitCodex } from "../src/core/auto.ts";
 import { fillPrompt, isOn, loadRoles, parseRole, readsFiles, triggerText } from "../src/core/roles.ts";
 import { queuedByReport } from "../src/core/runs.ts";
-import type { Issue, LaunchRequest } from "../src/core/types.ts";
+import type { Issue, LaunchRequest, Run } from "../src/core/types.ts";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -104,6 +104,37 @@ describe("planDispatch", () => {
 
   it("plans the same in a dry run", () => {
     expect(planDispatch({ mode: "dry", cap: 2, ready: [issue(1), issue(2), issue(3)], live: [] }).start.map((i) => Number(i.id))).toEqual([1, 2]);
+  });
+
+  it("gives no place to an issue whose runs all wait for the owner, and still starts no second run on it", () => {
+    const full = planDispatch({ mode: "live", cap: 2, ready: [issue(1), issue(2), issue(3), issue(8)], live: ["7", "8", "9"], waiting: ["8", "9"] });
+    expect(full.free).toBe(1);
+    expect(full.start.map((i) => i.id)).toEqual(["1"]);
+    expect(full.waiting.map((w) => [w.issue.id, w.wait?.now.kind])).toEqual([["2", "cap"], ["3", "cap"], ["8", "run"]]);
+    // An issue named as waiting that has no live run frees nothing.
+    expect(planDispatch({ mode: "live", cap: 1, ready: [issue(1)], live: ["7"], waiting: ["5"] }).start).toEqual([]);
+  });
+
+  it("holds new starts while answered runs are back at work over the cap", () => {
+    // Two waited, two started in their places, the owner answered both: four at work under a cap of two.
+    const over = planDispatch({ mode: "live", cap: 2, ready: [issue(1)], live: ["6", "7", "8", "9"], waiting: [] });
+    expect(over.free).toBe(0);
+    expect(over.waiting.map((w) => w.wait?.now.kind)).toEqual(["cap"]);
+    // One of the four ends and one waits again: still two at work, nothing starts; one more ends and a place is free.
+    expect(planDispatch({ mode: "live", cap: 2, ready: [issue(1)], live: ["7", "8", "9"], waiting: ["9"] }).start).toEqual([]);
+    expect(planDispatch({ mode: "live", cap: 2, ready: [issue(1)], live: ["8", "9"], waiting: ["9"] }).start.map((i) => i.id)).toEqual(["1"]);
+  });
+
+  it("counts a place per issue with a run at work: an issue waits only when every live run on it does", () => {
+    const run = (id: string, n: number, project = "acme/widgets") => ({ id, project, issue: String(n) }) as Run;
+    const live = [run("a", 1), run("b", 1), run("c", 2), run("d", 3), run("e", 3, "acme/gadgets")];
+    // #1 has a builder waiting and a reviewer at work: it holds its place. #2 only waits. #3 is two projects' issues.
+    expect(placesOf(live, [live[0]!, live[2]!, live[4]!])).toEqual({ held: ["1", "3"], waiting: ["2", "3"] });
+    expect(placesOf(live, [])).toEqual({ held: ["1", "2", "3", "3"], waiting: [] });
+    expect(unservedPlaces(live.filter((r) => r.id !== "e"), new Set(["acme/widgets"]))).toBe(0);
+    expect(placesWords(2, 6, 4)).toBe("2 of 6 working, 4 waiting for you");
+    expect(placesWords(0, 6, 6)).toBe("0 of 6 working, 6 waiting for you");
+    expect(placesWords(3, 3)).toBe("3 of 3 working");
   });
 
   it("starts nothing when live runs exceed a lowered cap", () => {
