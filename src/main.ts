@@ -7,12 +7,14 @@ import { createInterface } from "node:readline/promises";
 import { agentDifferences, agentsInUse } from "./adapters/agents.ts";
 import { ntfySetup, phoneConfig } from "./adapters/ntfy.ts";
 import { makeCodeHost, makeTracker } from "./adapters/trackers.ts";
-import { printChecks, repoRoot, runChecks, withBedrockNote } from "./checks.ts";
-import { ensureDataDir, loadConfig, saveConfig, type Config } from "./config.ts";
+import { ctoCheck, printChecks, repoRoot, runChecks, withBedrockNote } from "./checks.ts";
+import { ensureDataDir, loadConfig, rolesOff, saveConfig, type Config } from "./config.ts";
+import { makeAgents } from "./adapters/agents.ts";
+import { baseAgent } from "./core/auto.ts";
 import { Db } from "./core/db.ts";
 import { loadRoles, type Role, triggerText } from "./core/roles.ts";
 import { addExample, listExamples } from "./examples.ts";
-import { addProject, type HomeConfig, HomeConfigSchema, homePaths, loadHome, removeProject, saveHome } from "./home.ts";
+import { addProject, ctoOf, type HomeConfig, HomeConfigSchema, homePaths, loadHome, removeProject, saveHome } from "./home.ts";
 import { BUILT_IN_ROLES, EXAMPLE_ROLES, packageVersion, PKG_ROOT, repoPaths } from "./paths.ts";
 import { tailLog } from "./log.ts";
 import { lastProbe, probeCheck } from "./probe.ts";
@@ -285,6 +287,12 @@ export async function main(args: string[]): Promise<void> {
       if (account.provider !== "bedrock" || !account.aws) continue;
       const reason = await bedrockReady(account.aws, model);
       checks.push({ name: `bedrock ${account.name}`, ok: reason == null, detail: reason ?? `${account.aws.profile} in ${account.aws.region}: profile and model answer` });
+    }
+    {
+      const roles = await rolesAt(process.cwd());
+      const agents = makeAgents();
+      const base = config ? baseAgent(config.agent.kind) : "claude";
+      checks.push(ctoCheck(ctoOf(loadHome()).on, roles, config ? rolesOff(config, roles) : [], (agent) => !!(agents as Record<string, { oneShotLaunch?: unknown }>)[agent ?? base]?.oneShotLaunch));
     }
     const repo = await repoRoot(process.cwd());
     if (repo) {

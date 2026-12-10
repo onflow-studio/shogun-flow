@@ -55,7 +55,7 @@ export interface TeamView {
 /** Where a role sits in the chart: by the place it runs in, or its schedule. */
 export function groupOf(role: Role): TeamGroup {
   if (role.trigger?.kind === "every" || role.trigger?.kind === "at" || role.trigger?.kind === "event") return "scheduled";
-  if (role.trigger?.kind === "card") return "inbox";
+  if (role.trigger?.kind === "card" || role.trigger?.kind === "escalation") return "inbox";
   const place = placeOf(role);
   if (place === "plan") return "planning";
   if (place === "after-merge") return "after-merge";
@@ -95,6 +95,7 @@ function whenMain(t: Trigger | null): string {
   if (!t) return "on demand";
   if (t.kind === "place") return PLACE_WORDS[t.place];
   if (t.kind === "card") return "when a card opens, before you see it";
+  if (t.kind === "escalation") return "when a card would reach you, while the machine's CTO is on";
   if (t.kind === "at") return slotsWords(t.slots);
   if (t.kind === "event") return eventWords(t.type);
   const m = t.text.match(/^every (\d+)([mh])/);

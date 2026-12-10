@@ -6,7 +6,7 @@ import { makeTracker } from "./adapters/trackers.ts";
 import type { Config } from "./config.ts";
 import { envFileView, loginWarning } from "./envfile.ts";
 import { agentKinds } from "./core/auto.ts";
-import { placeOf, type Role } from "./core/roles.ts";
+import { placeOf, roleOnEscalations, type Role } from "./core/roles.ts";
 import { claudeLaunchModel, namedModels, TIERS, unknownModels } from "./core/tiers.ts";
 import type { Agent } from "./core/types.ts";
 import { secretStore, type Secrets } from "./secrets.ts";
@@ -210,6 +210,21 @@ export async function protectionCheck(slug: string, base: string, run: Run = exe
 export function withBedrockNote(checks: Check[], accounts: { provider?: string }[]): Check[] {
   if (!accounts.some((a) => a.provider === "bedrock")) return checks;
   return checks.map((c) => (c.name === "claude login" && !c.ok ? { ...c, detail: `${c.detail}; runs use Bedrock while it has credit` } : c));
+}
+
+/**
+ * The CTO's line in `doctor` (`src/core/cto.ts`): whether the machine's switch is on, and for this
+ * project whether the role on escalations is there, on, and on an agent that can read a card headless.
+ */
+export function ctoCheck(on: boolean, roles: Role[], off: string[], headless: (agent: string | null) => boolean): Check {
+  const name = "cto";
+  if (!on) return { name, ok: true, detail: "off: every card triage does not answer reaches you (turn it on on the board's Machine page, or cto.on in ~/.shogun/config.json)" };
+  const role = roleOnEscalations(roles);
+  if (!role) return { name, ok: true, warn: true, detail: "on for the machine, but this project has no role on escalations", fix: "remove the .shogun/roles file that replaces cto without `on: escalation`" };
+  if (off.includes(role.name)) return { name, ok: true, detail: `on for the machine; this project turned the ${role.name} role off, so its cards reach you` };
+  if (role.error) return { name, ok: true, warn: true, detail: `on, but the ${role.name} role does not load: ${role.error}`, fix: "fix its file in .shogun/roles/" };
+  if (!headless(role.agent ?? null)) return { name, ok: true, warn: true, detail: `on, but the ${role.name} role's agent cannot read a card headless: its cards reach you`, fix: "run the role on claude" };
+  return { name, ok: true, detail: `on: the ${role.name} role${role.model ? ` (${role.model})` : ""} decides the routine cards; never a secret, production, money, deleting data, a merge, permissions or scope` };
 }
 
 export function printChecks(checks: Check[]): void {

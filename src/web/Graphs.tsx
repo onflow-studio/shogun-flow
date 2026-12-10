@@ -56,7 +56,7 @@ export function accountsGraph(accounts: AccountSeries[]): GraphDef | null {
   };
 }
 
-/** The four graphs; cards draws two series side by side, machine shows free memory as a figure only. */
+/** The four graphs; cards draws two series side by side, machine draws the load average and shows the CPU's busy share and free memory as figures only. */
 const GRAPHS: GraphDef[] = [
   {
     title: "agents",
@@ -86,6 +86,7 @@ const GRAPHS: GraphDef[] = [
     title: "machine",
     series: [{ key: "load", name: "load per core", read: (s) => s.load, hue: STAGE_HUES.ready, figure: (v) => v.toFixed(1) }],
     now: [
+      { key: "cpu", name: "CPU in use over the last minute, what holds new starts", read: (s) => s?.cpu ?? null, hue: STAGE_HUES.building, figure: (v) => `${Math.round(v * 100)}%` },
       { key: "load", name: "load per core now", read: (s) => s?.load ?? null, hue: STAGE_HUES.ready, figure: (v) => v.toFixed(2) },
       { key: "memory", name: "free memory now", read: (s) => s?.memory ?? null, hue: STAGE_HUES.planning, figure: (v) => `${Math.round(v * 100)}%` },
     ],

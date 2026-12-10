@@ -19,6 +19,12 @@ export const DIGEST_SLOT_SETTING = "machine:digest.slot";
 /** The setting the last digest's time is kept in: the next window starts there. */
 export const DIGEST_AT_SETTING = "machine:digest.at";
 
+/** The settings the CTO's daily list of decisions keeps its last slot and time in (`decisionLines`). */
+export const DECISIONS_SLOT_SETTING = "machine:cto.digest.slot";
+export const DECISIONS_AT_SETTING = "machine:cto.digest.at";
+/** The window the first list covers, and the most any covers: a day and a half. */
+export const DECISIONS_WINDOW_MS = 36 * 3_600_000;
+
 /** What stopped moving in a project, as the daemon knows it: the usage limit, a hold, a parked issue, a red base. */
 export interface DigestStall {
   project: string;
@@ -119,6 +125,31 @@ export function digestView(input: DigestInput): Digest | null {
     lines.push({ text: `Headroom: ${words.join(", ")}` });
   }
   return { at: input.now, lines: lines.slice(0, DIGEST_LINES) };
+}
+
+/**
+ * The decisions the CTO made for the owner since the last list (`src/core/cto.ts`), newest first:
+ * `3 decisions made for you`, then one line each with its address in the Inbox's "Decided for you"
+ * list, where each can be overruled. No lines when none was made.
+ */
+export function decisionLines(decisions: Array<{ id: number; project: string; line: string }>, name: (project: string) => string, max = DIGEST_LINES): DigestLine[] {
+  if (!decisions.length) return [];
+  const lines: DigestLine[] = [{ text: `${plural(decisions.length, "decision")} made for you`, href: "#/inbox" }];
+  const room = Math.max(1, max - 1);
+  for (const d of decisions.slice(0, room)) lines.push({ text: `${name(d.project)}: ${firstLine(d.line)}`, href: `#/inbox/${d.id}` });
+  if (decisions.length > room) lines[lines.length - 1] = { text: `${name(decisions[room - 1]!.project)}: ${firstLine(decisions[room - 1]!.line, 60)} and ${decisions.length - room} more`, href: "#/inbox" };
+  return lines;
+}
+
+/**
+ * Whether the day's list of decisions is due: the CTO and its list are on, and the last of the
+ * machine's digest times has passed today without one. Once a day, whether or not the full digest is on.
+ */
+export function decisionsDue(cto: { on: boolean; digest: boolean }, at: string, now: Date, last: string | null): string | null {
+  if (!cto.on || !cto.digest) return null;
+  const slots = parseSlots(at) ?? parseSlots(DIGEST_AT)!;
+  const latest = slots.reduce((a, b) => (a.hour * 60 + a.minute >= b.hour * 60 + b.minute ? a : b));
+  return dueSlot([{ hour: latest.hour, minute: latest.minute }], now, last);
 }
 
 /** The digest as one text, for the phone and the event. */

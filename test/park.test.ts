@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { clearedText, landedText, PARK_ASK_MS, PARK_WORK_ASK_MS, PROBE_EVERY_MS, parkLine, parkStale, parkView, parseWait, probeDue, probeResult, probeText, waitHead, waitOf, WORK_PROBE_MS, workRef, type Park, type WorkRef } from "../src/core/park.ts";
+import { clearedText, landedText, overText, overWords, PARK_ASK_MS, PARK_WORK_ASK_MS, PROBE_EVERY_MS, parkLine, parkStale, parkView, parseWait, probeDue, probeResult, probeText, refsIn, refsLine, waitHead, waitList, waitOf, waitOver, WORK_PROBE_MS, workRef, type Park, type WorkRef, type WorkState } from "../src/core/park.ts";
 
 const NOW = new Date(2026, 9, 13, 12, 0).getTime();
 const DAY = 86_400_000;
@@ -140,6 +140,43 @@ describe("the project's own work, named", () => {
     expect(waitHead("**blocked by PR #41**, and which port?")).toEqual({ kind: "pr", pr: 41 });
     expect(waitHead("waits for #8: it adds the table this reads")).toEqual(waitOf("waits for #8: it adds the table this reads"));
     expect(waitHead("the tests fail; waits for #41")).toBeNull();
+  });
+});
+
+describe("a wait on work that is no wait any more", () => {
+  const done: WorkState = { ref: "ENG-12", is: "done", state: "Done", closedAt: Date.UTC(2026, 11, 9, 15) };
+  const parent: WorkState = { ref: "ENG-13", is: "parent", state: "In Progress" };
+
+  it("reads every piece of work a sentence that only waits names", () => {
+    expect(waitList("waits for ENG-12 and ENG-13")).toEqual([{ kind: "issue", id: "ENG-12" }, { kind: "issue", id: "ENG-13" }]);
+    expect(waitList("after #41, #42 and PR 44 merge.")).toEqual([{ kind: "issue", id: "41" }, { kind: "issue", id: "42" }, { kind: "pr", pr: 44 }]);
+    expect(waitList("waits for ENG-12: it adds the column this one reads")).toEqual([{ kind: "issue", id: "ENG-12" }]);
+    // A line that asks for something, or opens with no wait, is a card.
+    expect(waitList("waits for ENG-12 and ENG-13. Should I stub them meanwhile?")).toBeNull();
+    expect(waitList("waits for #8: you could reopen it")).toBeNull();
+    expect(waitList("the tests fail on ENG-12")).toBeNull();
+  });
+
+  it("is over once each is done, the run's own issue or its parent", () => {
+    expect(waitOver([done, parent])).toBe(true);
+    expect(waitOver([done])).toBe(true);
+    expect(waitOver([done, { ref: "ENG-14", is: "open" }])).toBe(false);
+    expect(waitOver([done, { ref: "ENG-14", is: "unknown" }])).toBe(false);
+    expect(waitOver([{ ref: "ENG-7", is: "own" }])).toBe(false);
+    expect(waitOver([])).toBe(false);
+  });
+
+  it("tells the session so in the owner's words", () => {
+    expect(overWords([done, parent])).toBe("ENG-12 is done; ENG-13 is only the parent of this issue, not work to wait for");
+    expect(overWords([done, { ...done, ref: "ENG-14" }])).toBe("ENG-12 and ENG-14 are done");
+    expect(overText([done], "main")).toBe("ENG-12 is done: build on main now. Bring main into your branch (git fetch origin, then merge origin/main), finish the issue, and end with READY PR <number>. If something else still holds you, end with BLOCKED: <one sentence> again.");
+  });
+
+  it("names the work a card's text names, each once, and says where each stands for triage", () => {
+    expect(refsIn("BLOCKED: waits for ENG-12 and ENG-13\n\nENG-12 adds the column; see PR #41 and #9.")).toEqual([{ kind: "issue", id: "ENG-12" }, { kind: "issue", id: "ENG-13" }, { kind: "pr", pr: 41 }, { kind: "issue", id: "9" }]);
+    expect(refsIn("#1 #2 #3 #4 #5 #6 #7 #8")).toHaveLength(6);
+    expect(refsLine([done, parent, { ref: "#9", is: "open" }, { ref: "PR #41", is: "done", state: "merged" }, { ref: "ENG-99", is: "unknown" }])).toBe("ENG-12: Done (closed 2026-12-09), ENG-13: parent of this issue, open, #9: open, PR #41: merged (closed), ENG-99: not read");
+    expect(refsLine([])).toBe("(the card names no other issue or pull request)");
   });
 });
 

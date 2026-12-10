@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
-vi.mock("../src/checks.ts", () => ({ runChecks: vi.fn(), printChecks: vi.fn(), repoRoot: vi.fn(), withBedrockNote: (checks: unknown) => checks }));
+vi.mock("../src/checks.ts", () => ({ runChecks: vi.fn(), printChecks: vi.fn(), repoRoot: vi.fn(), withBedrockNote: (checks: unknown) => checks, ctoCheck: () => ({ name: "cto", ok: true, detail: "off" }) }));
 
 import { printChecks, repoRoot, runChecks } from "../src/checks.ts";
 import { Db } from "../src/core/db.ts";
@@ -51,9 +51,10 @@ describe("doctor", () => {
     const printed = vi.mocked(printChecks).mock.calls.at(-1)![0];
     expect(printed.map((c) => [c.name, c.ok])).toEqual([
       ["node", true],
+      ["cto", true],
       ["config", false],
     ]);
-    expect(printed[1]!.detail).toContain("shogun.config.json is not valid JSON");
+    expect(printed[2]!.detail).toContain("shogun.config.json is not valid JSON");
     expect(process.exitCode).toBe(1);
   });
 

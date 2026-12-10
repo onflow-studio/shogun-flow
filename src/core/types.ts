@@ -297,6 +297,8 @@ export interface LaunchRequest {
   /** The effort the session runs at, in the agent's own words (Claude Code's `--effort`, Codex's `model_reasoning_effort`); null or left out, the agent's default. */
   effort?: string | null;
   env: Record<string, string>;
+  /** Variables the session starts with only where its environment does not set them already (`defaultLines`): the cap on its test runners' workers. */
+  envDefaults?: Record<string, string>;
   /** The shell command that forwards one of the agent's events to the daemon. */
   hookCommand(event: string): string;
   /** The shell command that vets a shell command before the agent runs it. */
@@ -667,6 +669,37 @@ export interface Card {
   pattern?: string | null;
   /** The owner snoozed it: out of the inbox, the counts and the phone until then, back as new after. Null otherwise. */
   snoozed_until?: number | null;
+  /** What the CTO made of it (`src/core/cto.ts`); null when the CTO never read it. */
+  cto?: CtoRecord | null;
+}
+
+/**
+ * The CTO's reading of a card, kept on it: `decided` (it answered as the owner's click would),
+ * `waits` (it parked the issue on other work), `note` (it closed the card with a line), `escalated`
+ * (the card went to the owner, with why) or `failed` (no verdict: the card went to the owner as it
+ * was). The first three are decisions made for the owner: the board lists them, and `overruled` is
+ * the owner's own answer given after.
+ */
+export interface CtoRecord {
+  verdict: "decided" | "waits" | "note" | "escalated" | "failed";
+  by: "cto";
+  at: number;
+  /** One sentence for the board and the digest. */
+  line: string;
+  why: string;
+  /** What it looked at before deciding. */
+  checked: string[];
+  confidence?: string;
+  /** What was done: the choice picked, the words told to the session, or what it waits for. */
+  answer?: string | null;
+  /** The line an escalation would not cross. */
+  crosses?: string;
+  /** A change of scope it proposes to the owner; never applied. */
+  scope?: string;
+  /** The session's tokens. */
+  tokens?: Usage;
+  /** The owner's own answer, given after the decision: whether a live run was told, or why it was too late to change anything. */
+  overruled?: { answer: string; at: number; sent: boolean; late: string | null };
 }
 
 /**

@@ -756,6 +756,18 @@ describe("a run", () => {
     expect(db.openCards()).toEqual([]);
   });
 
+  it("drops the background line once the run moves on to another status with no prompt heard", async () => {
+    tracker.checks = "pending";
+    const run = await runs.start(ISSUE, "dispatcher");
+    await runs.onHook(run.id, "PostToolUse", { tool_name: "TodoWrite", tool_input: { todos: [{ content: "soak test", status: "in_progress" }] } });
+    sessions.screen = "❯ \n  1 shell still running\n";
+    await runs.onHook(run.id, "Stop", { last_assistant_message: "Waiting for the soak test." });
+    expect(db.getRun(run.id)!.stage).toBe("waiting on its background job · 1 shell");
+    // The work ended and the agent finished its turn on its own: the pull request waits for its checks.
+    await runs.onHook(run.id, "Stop", { last_assistant_message: "READY PR 41" });
+    expect(db.getRun(run.id)).toMatchObject({ status: "checking", stage: "0/1 · soak test" });
+  });
+
   it("ends the background wait when the agent is at work again with no prompt, so its line and clocks are its own", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     try {
@@ -1789,6 +1801,50 @@ describe("a card whose issue moved on", () => {
     expect(db.openCards()).toEqual([]);
   });
 
+  it("says once that a pull request is left open on a closed issue with no run and no card, and never closes it", async () => {
+    const stuck = () => db.openCards().filter((c) => c.kind === "stuck");
+    const run = await runs.start(ISSUE, "dispatcher");
+    db.updateRun(run.id, { pr: 41 });
+    tracker.mergeable = false;
+    await says(run.id, "BLOCKED: the pull request is superseded and I cannot close it");
+    await runs.monitor();
+    // Covered by its run's card: nothing to say.
+    expect(stuck()).toEqual([]);
+    // The issue is closed: the card goes and the run stops, and the pull request would stay open in silence.
+    tracker.open = async () => [];
+    tracker.issue = async () => ({ ...ISSUE, closed: true });
+    await runs.monitor();
+    await runs.monitor();
+    const [card, ...more] = stuck();
+    expect(more).toEqual([]);
+    expect(card).toMatchObject({ run_id: null, issue: null, choices: [] });
+    expect(card!.question).toBe("Pull request #41 is open on a closed issue\nNo run and no card covers it, so nothing here will merge, fix or close it. Close it on the code host, or open its issue again to have it picked up.");
+    expect(card!.detail).toBe("pull request #41 (#7 Add a health endpoint, closed): conflicts with its base\nhttps://github.com/acme/widgets/pull/41");
+    expect(db.events(100).filter((e) => e.type === "card" && e.summary.startsWith("stuck: Pull request #41"))).toHaveLength(1);
+    expect(tracker.log.filter((l) => l.startsWith("merge ") || l.includes("close"))).toEqual([]);
+    // Dismissed, it is not said again for the same pull request.
+    runs.dismiss(card!.id);
+    await runs.monitor();
+    expect(stuck()).toEqual([]);
+  });
+
+  it("closes the card on pull requests left open once none is left", async () => {
+    const run = await runs.start(ISSUE, "dispatcher");
+    db.updateRun(run.id, { pr: 41 });
+    tracker.mergeable = false;
+    await says(run.id, "BLOCKED: the pull request is superseded and I cannot close it");
+    tracker.open = async () => [];
+    tracker.issue = async () => ({ ...ISSUE, closed: true });
+    await runs.monitor();
+    await runs.monitor();
+    const card = db.openCards().find((c) => c.kind === "stuck")!;
+    tracker.state = "closed";
+    await runs.monitor();
+    await runs.monitor();
+    expect(db.getCard(card.id)).toMatchObject({ status: "dismissed", answer: "no pull request is left unwatched" });
+    expect(db.setting("acme/widgets:prs.card")).toBeNull();
+  });
+
   it("closes a blocked card once its pull request merged, and the run is over with it", async () => {
     const run = await runs.start(ISSUE, "dispatcher");
     await runs.onHook(run.id, "SessionStart", { session_id: "abc" });
@@ -2740,6 +2796,17 @@ describe("auto-merge", () => {
     expect(card.kind).toBe("report");
     expect(card.question).toContain("pull request #41 is merged; a check is left for you");
     expect(card.detail).toBe(`Follow-up for you:\n- ${followUp}`);
+    // The merge is why the card exists: neither the sweep of settled reports nor the closed issue takes it away.
+    tracker.open = async () => [];
+    tracker.issue = async () => ({ ...ISSUE, closed: true });
+    await runs.monitor();
+    await runs.monitor(Date.now() + 10 * 60_000);
+    expect(db.openCards().map((c) => c.id)).toEqual([card.id]);
+    // The owner's answer closes it, and nothing is asked of the merged pull request.
+    await runs.answer(card.id, { text: "checked, it shows" });
+    expect(db.openCards()).toEqual([]);
+    expect(db.getCard(card.id)).toMatchObject({ status: "answered", answer: "checked, it shows" });
+    expect(db.runEvents(builder.id).concat(db.runEvents(reviewer.id)).some((e) => e.type === "report.moot")).toBe(false);
   });
 
   it("lists a follow-up once on the report with auto-merge off", async () => {
@@ -5041,8 +5108,10 @@ describe("auto-merge takes a handed-over pull request back", () => {
     tracker.held = false;
     await runs.monitor();
     expect(merges()).toEqual(["merge 41 squash 1f3a9c0"]);
-    // The card is written as a merge's own is (`finishMerged`); the follow's sweep of settled reports closes it in the same pass today.
-    expect(db.events(100).some((e) => e.type === "card" && e.summary.includes("pull request #41 is merged; a check is left for you"))).toBe(true);
+    // The card is written as a merge's own is (`finishMerged`), and the sweep of settled reports leaves it to the owner.
+    expect(db.openCards().map((c) => c.question)).toEqual([expect.stringContaining("pull request #41 is merged; a check is left for you")]);
+    await runs.monitor();
+    expect(db.openCards()).toHaveLength(1);
   });
 
   describe("keeps with the owner", () => {
@@ -5464,6 +5533,30 @@ describe("roles on a trigger", () => {
     const builder = await runs.start(ISSUE, "dispatcher");
     await says(builder.id, "BLOCKED: x\nQUEUE TO PLAN: #90");
     expect(tracker.log.filter((l) => l.startsWith("mark "))).toEqual(["mark 12 plan", "mark 34 plan"]);
+  });
+
+  it("keeps one open suggestion per issue, and lets one lapse once its issue is closed, merged or being built", async () => {
+    const lapses = () => db.activity(["acme/widgets"], { kind: "cards", limit: 20 }).events.filter((e) => e.type === "proposal.lapsed").map((e) => e.summary);
+    await runs.propose("PROPOSE later #12: not now", null);
+    const [first] = db.suggestionCards("acme/widgets");
+    // Its kept proposal lost, the card is still the issue's one suggestion: a new one replaces it.
+    db.deleteSetting(`acme/widgets:hr.proposal:${first!.id}`);
+    await runs.propose("PROPOSE wont-do #12: a duplicate of #9 in effect\nPROPOSE duplicate #34 of #9: the same ask\nPROPOSE next #8: it is small", null);
+    expect(db.getCard(first!.id)).toMatchObject({ status: "dismissed", answer: "replaced" });
+    expect(db.suggestionCards("acme/widgets").map((c) => c.issue)).toEqual(["12", "34", "8"]);
+    // Nothing moved on: every one stays, and the tracker not answering lapses none.
+    tracker.open = async () => [ISSUE, OTHER, { ...OTHER, id: "12" }, { ...OTHER, id: "34" }];
+    await runs.autoAcceptProposals(Date.now(), () => tracker.open());
+    await runs.autoAcceptProposals(Date.now(), async () => null);
+    expect(db.suggestionCards("acme/widgets")).toHaveLength(3);
+    // #34 was closed in the tracker, and a builder started on #8.
+    tracker.open = async () => [ISSUE, OTHER, { ...OTHER, id: "12" }];
+    tracker.issue = async (id) => (id === "34" ? { ...OTHER, id: "34", closed: true } : [ISSUE, OTHER].find((i) => i.id === id) ?? null);
+    await runs.start(OTHER, "dispatcher");
+    await runs.autoAcceptProposals(Date.now(), () => tracker.open());
+    expect(db.suggestionCards("acme/widgets").map((c) => c.issue)).toEqual(["12"]);
+    expect(lapses().sort()).toEqual(["lapsed since #34 is closed: close #34 as a duplicate of #9", "lapsed since a run works on #8: move #8 to next"]);
+    expect(tracker.log.filter((l) => l.startsWith("mark ") || l.startsWith("close "))).toEqual([]);
   });
 
   it("never makes a suggestion the owner rejected again in the same words, and lets an unanswered one lapse", async () => {
@@ -6643,9 +6736,9 @@ describe("a builder that only waits for other work of the project", () => {
     expect(tracker.log).not.toContain("mark 7 waiting");
   });
 
-  it("opens the ordinary blocked card when the line names a closed or unknown issue, its own issue or pull request, or two issues", async () => {
+  it("opens the ordinary blocked card when the line names an unknown issue, its own issue or pull request, or two issues not both done", async () => {
     tracker.issue = async (id) => (id === "8" ? { ...OTHER, closed: true } : id === "7" ? ISSUE : null);
-    for (const reason of ["waits for #8: it adds the table", "waits for #99", "waits for #7 to merge first", "after PR #41 merges", "waits for #8 and #9"]) {
+    for (const reason of ["waits for #99", "waits for #7 to merge first", "after PR #41 merges", "waits for #8 and #9"]) {
       const run = await block(reason);
       expect(db.openCards(run.id).map((c) => [c.kind, c.question])).toEqual([["blocked", reason]]);
       expect(types(run.id)).not.toContain("park.wait");
@@ -6717,6 +6810,30 @@ describe("a builder that only waits for other work of the project", () => {
       await runs.onHook(later.id, "UserPromptSubmit", { prompt: "carry on" });
       await runs.onHook(later.id, "Stop", { last_assistant_message: "READY PR 41" });
       expect(watchOf(later.id)).toBeNull();
+    });
+
+    it("tells a builder that waits for work already done to build, with an event and no card, once", async () => {
+      // #8 was closed without a pull request; #9 is only the parent of #7.
+      tracker.issue = async (id) => (id === "8" ? { ...OTHER, closed: true } : id === "9" ? { ...OTHER, id: "9", closed: false } : id === "7" ? ISSUE : null);
+      tracker.open = async () => [ISSUE, { ...OTHER, id: "9", openChildren: ["7"] }];
+      const run = await block("waits for #8 and #9");
+      expect(db.openCards(run.id)).toEqual([]);
+      expect(sessions.sent).toEqual(["text:#8 is done; #9 is only the parent of this issue, not work to wait for: build on main now. Bring main into your branch (git fetch origin, then merge origin/main), finish the issue, and end with READY PR <number>. If something else still holds you, end with BLOCKED: <one sentence> again."]);
+      expect(db.getRun(run.id)!.status).toBe("working");
+      expect(db.runEvents(run.id).filter((e) => e.type === "wait.over").map((e) => [e.actor, e.summary])).toEqual([["shogun", "#8 is done; #9 is only the parent of this issue, not work to wait for: the builder's session is told to build on main"]]);
+      expect(types(run.id)).not.toContain("park.skipped");
+      // Said again, it is the owner's card: the session is not told in a loop.
+      await runs.onHook(run.id, "Stop", { last_assistant_message: "BLOCKED: waits for #8 and #9" });
+      expect(sessions.sent).toHaveLength(1);
+      expect(db.openCards(run.id).map((c) => c.kind)).toEqual(["blocked"]);
+    });
+
+    it("keeps the card when one of the pieces of work is still open, or could not be read", async () => {
+      tracker.issue = async (id) => (id === "8" ? { ...OTHER, closed: true } : id === "9" ? { ...OTHER, id: "9", closed: false } : id === "7" ? ISSUE : null);
+      const run = await block("waits for #8 and #9");
+      expect(db.openCards(run.id).map((c) => c.kind)).toEqual(["blocked"]);
+      expect(types(run.id)).not.toContain("wait.over");
+      expect(sessions.sent).toEqual([]);
     });
 
     it("says why a line that opens with a wait did not park, when that is not open work of the project", async () => {
@@ -7062,6 +7179,35 @@ describe("a ready issue stuck on a blocker nobody queued", () => {
     await runs.stuck([]);
     await twice();
     expect(open()).toHaveLength(1);
+  });
+
+  it("never offers to queue a blocker carrying a skip label: it is the owner's own, and a mixed card queues only the others", async () => {
+    deps.issueLabels = () => ({ ...ConfigSchema.parse({}).tracker, skipLabels: ["human task"] });
+    const NINE: Issue = { ...OTHER, id: "9", title: "Sign the contract", url: "https://github.com/acme/widgets/issues/9", labels: ["Human Task"] };
+    tracker.issue = async (id) => [ISSUE, OTHER, NINE].find((i) => i.id === id) ?? null;
+    await twice(["9"]);
+    const card = open()[0]!;
+    expect(card.question).toBe("Waiting on #9, which is yours to do\n#7 waits for it. No agent takes it (Human Task): do it, or skip the wait?");
+    expect(card.choices.map((c) => c.label)).toEqual(["skip the wait", "wait for…"]);
+    // Both missing: only #8 can be queued, and only #8 is.
+    await twice(["8", "9"]);
+    const mixed = open()[0]!;
+    expect(mixed.id).toBe(card.id);
+    expect(mixed.question).toContain("#9 is yours to do, no agent takes it. Queue #8 too, plan it first, or skip the wait?");
+    expect(mixed.choices.map((c) => c.label)).toEqual(["queue #8 too", "plan it first", "skip the wait", "wait for…"]);
+    await runs.answer(mixed.id, { option: 0 });
+    expect(tracker.log).toEqual(["mark 8 ready"]);
+    expect(db.activity(["acme/widgets"], { kind: "labels", limit: 5 }).events.map((e) => e.summary)).toContain("queued #8 to build: #7 waits for it");
+  });
+
+  it("refuses to queue from a card whose blocker got a skip label since it was written", async () => {
+    await twice();
+    const card = open()[0]!;
+    deps.issueLabels = () => ({ ...ConfigSchema.parse({}).tracker, skipLabels: ["human task"] });
+    tracker.issue = async (id) => (id === "8" ? { ...OTHER, labels: ["human task"] } : ISSUE);
+    await expect(runs.answer(card.id, { option: 0 })).rejects.toThrow("#8 is yours to do: no agent takes an issue labelled human task. Do it, or skip the wait");
+    expect(tracker.log).toEqual([]);
+    expect(db.getCard(card.id)!.status).toBe("open");
   });
 
   it("asks once for every issue of the project: the blockers, and under each the issues it holds up", async () => {

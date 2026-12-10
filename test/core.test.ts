@@ -11,7 +11,8 @@ import { machineGauge } from "../src/adapters/machine.ts";
 import { ConfigSchema, deploySource, roleSwitchPatch, rolesOff } from "../src/config.ts";
 import { matchPath } from "../src/core/lanes.ts";
 import { heldReason, MACHINE_LIMITS, partsOn, placeHeld, placesOf, placesWords, planDispatch, shareCap, stuckOn, unservedPlaces } from "../src/core/dispatcher.ts";
-import { branchFor, classifyMessage, classifyReview, classifySetup, findPr, followUps, messageTail, screenChoices, textQuestion } from "../src/core/outcome.ts";
+import { isLeft, leftPrsCardText } from "../src/core/left-prs.ts";
+import { branchFor, classifyMessage, classifyReview, classifySetup, findPr, followUpDetail, followUps, leftForOwner, messageTail, screenChoices, textQuestion } from "../src/core/outcome.ts";
 import { stackText } from "../src/core/stack.ts";
 import { portRange, rangePorts, slotRange, STACK_PORT_BASE, STACK_PORTS, STACK_SLOTS, stackEnv } from "../src/core/ports.ts";
 import { agentKinds, AUTO, baseAgent, expandKinds, promptFor, splitCodex } from "../src/core/auto.ts";
@@ -220,6 +221,21 @@ describe("classifySetup", () => {
   });
 });
 
+describe("leftForOwner", () => {
+  const card = { kind: "report", detail: followUpDetail(["open a diagram and confirm the label shows"]), choices: [], before: null };
+  it("knows the report a merge leaves for the owner from a hand-over's", () => {
+    expect(card.detail).toBe("Follow-up for you:\n- open a diagram and confirm the label shows");
+    expect(leftForOwner(card)).toBe(true);
+    // A hand-over lists the same lines, under its own text and with its choices.
+    expect(leftForOwner({ ...card, detail: `https://example.com/pr/41\n\n${card.detail}`, choices: [{ label: "merge once green" }] })).toBe(false);
+    expect(leftForOwner({ ...card, kind: "blocked" })).toBe(false);
+    expect(leftForOwner({ ...card, detail: null })).toBe(false);
+  });
+  it("reads the card as it was written when triage rewrote it", () => {
+    expect(leftForOwner({ kind: "report", detail: "A check of the lesson editor is yours.", choices: [], before: { detail: card.detail, choices: [] } })).toBe(true);
+  });
+});
+
 describe("followUps", () => {
   it("reads the FOLLOW-UP lines of a message", () => {
     expect(followUps("Done.\nREADY PR 3")).toEqual([]);
@@ -411,6 +427,7 @@ describe("guard", () => {
     ["gh", "gh pr edit 4 --base other"],
     ["gh", "gh pr edit 4 -B other"],
     ["gh", "gh pr close 5"],
+    ["gh", "gh pr close https://github.com/acme/widgets/pull/5"],
     ["gh", "gh pr close shogun/2-y --comment done"],
     ["gh", "gh workflow run ci.yml"],
     ["gh", "gh repo create acme/other --public"],
@@ -926,6 +943,35 @@ describe("guard", () => {
   });
 });
 
+describe("the pull requests nobody watches", () => {
+  it("is one that is open on a run's branch, its issue closed, with no live run and no open card", () => {
+    const left = { open: true, runBranch: true, issueClosed: true, live: false, card: false };
+    expect(isLeft(left)).toBe(true);
+    for (const not of [{ open: false }, { runBranch: false }, { issueClosed: false }, { live: true }, { card: true }]) expect(isLeft({ ...left, ...not }), JSON.stringify(not)).toBe(false);
+  });
+  it("lists them on one card, lowest first, with no choice that closes one", () => {
+    const text = leftPrsCardText([
+      { pr: 44, url: "https://github.com/acme/widgets/pull/44", issue: "ENG-9", title: "Add a version endpoint", mergeable: true },
+      { pr: 41, url: "https://github.com/acme/widgets/pull/41", issue: "7", title: "Add a health endpoint", mergeable: false },
+    ]);
+    expect(text.question).toBe("Pull requests #41, #44 are open on closed issues\nNo run and no card covers them, so nothing here will merge, fix or close them. Close each on the code host, or open its issue again to have it picked up.");
+    expect(text.detail).toBe("pull request #41 (#7 Add a health endpoint, closed): conflicts with its base\nhttps://github.com/acme/widgets/pull/41\n\npull request #44 (ENG-9 Add a version endpoint, closed)\nhttps://github.com/acme/widgets/pull/44");
+  });
+});
+
+describe("the guard on closing a pull request", () => {
+  const run = { baseBranch: "main", branch: "shogun/1-x", project: "acme/widgets" };
+  const why = /closing another run's pull request is refused/;
+  it("lets a run started on a pull request close it by its number or address, and no other", () => {
+    for (const cmd of ["gh pr close 41", "gh pr close 41 --comment superseded", "gh pr close https://github.com/acme/widgets/pull/41", "gh pr close shogun/1-x", "gh pr close"]) expect(refusal(cmd, { ...run, pr: "41" }), cmd).toBeNull();
+    for (const cmd of ["gh pr close 42", "gh pr close 4", "gh pr close 410", "gh pr close https://github.com/acme/other/pull/41", "gh pr close shogun/2-y"]) expect(refusal(cmd, { ...run, pr: "41" }), cmd).toMatch(why);
+  });
+  it("refuses every number while the run was started on none", () => {
+    expect(refusal("gh pr close 41", run)).toMatch(why);
+    expect(refusal("gh pr close 41", { ...run, pr: "" })).toMatch(why);
+  });
+});
+
 describe("adapters and config", () => {
   it("rolls checks up to one verdict", () => {
     expect(rollup([])).toBe("none");
@@ -1167,7 +1213,7 @@ describe("adapters and config", () => {
   });
 
   it("defaults the machine limits and checks what is set", () => {
-    expect(MACHINE_LIMITS).toEqual({ maxLoadPerCore: 2, minFreeMemory: 0.1 });
+    expect(MACHINE_LIMITS).toEqual({ maxCpuBusy: 0.85, maxLoadPerCore: 2, minFreeMemory: 0.1 });
     expect(ConfigSchema.parse({}).dispatch).toMatchObject(MACHINE_LIMITS);
     expect(ConfigSchema.parse({ dispatch: { maxLoadPerCore: 2.5 } }).dispatch).toMatchObject({ maxLoadPerCore: 2.5, minFreeMemory: 0.1, maxAgents: 3 });
     expect(ConfigSchema.safeParse({ dispatch: { maxLoadPerCore: 0 } }).success).toBe(false);
@@ -1245,7 +1291,7 @@ describe("adapters and config", () => {
   it("refuses a role whose trigger it does not know, saying what it knows", () => {
     const role = parseRole("audit.md", "---\nname: audit\non: nightly\n---\nAudit", "repository");
     expect(role.trigger).toBeNull();
-    expect(role.error).toBe('audit.md: on: "nightly" is not a trigger shogun-flow knows. use a place (plan, before-build, build, after-build, red, after-merge), card, a schedule (every 30m, every 2h when idle, at 07:00, at 07:30 mon) or an event (on deploy.failed)');
+    expect(role.error).toBe('audit.md: on: "nightly" is not a trigger shogun-flow knows. use a place (plan, before-build, build, after-build, red, after-merge), card, escalation, a schedule (every 30m, every 2h when idle, at 07:00, at 07:30 mon) or an event (on deploy.failed)');
     expect(parseRole("audit.md", "---\non: every 1m\n---\nAudit", "repository").error).toContain("every 5 minutes at the most often");
   });
 

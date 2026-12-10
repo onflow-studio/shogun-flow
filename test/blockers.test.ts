@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { blockersCardText, blockersIn, groupBlockers, groupsIn, pairsOf, refsText, samePairs, seenBefore, withoutBlockers, withoutIssue } from "../src/core/blockers.ts";
+import { blockersCardText, blockersIn, groupBlockers, groupsIn, pairsOf, queueable, refsText, samePairs, seenBefore, withoutBlockers, withoutIssue } from "../src/core/blockers.ts";
 import { planDispatch, stuckOn } from "../src/core/dispatcher.ts";
 import type { Issue } from "../src/core/types.ts";
 
@@ -42,6 +42,29 @@ describe("the one question on blockers nobody queued", () => {
       { label: "queue ENG-8 too", description: "ENG-8 is queued to build; ENG-7 starts once it is done" },
       { label: "skip the wait", description: "ENG-7 starts on the next pass; ENG-8 stays as it is" },
     ]);
+  });
+
+  it("says a blocker no agent takes is the owner's own, and offers only to skip the wait", () => {
+    const card = blockersCardText({ "ENG-7": ["ENG-8"] }, { "ENG-8": { title: "Sign the contract", url: "https://linear.example.com/ENG-8" } }, true, { "ENG-8": "human task" });
+    expect(card.question).toBe("Waiting on ENG-8, which is yours to do\nENG-7 waits for it. No agent takes it (human task): do it, or skip the wait?");
+    expect(card.choices).toEqual([{ label: "skip the wait", description: "ENG-7 starts on the next pass; ENG-8 stays as it is" }]);
+    expect(card.detail).toBe("ENG-8 Sign the contract\nhttps://linear.example.com/ENG-8\nyours to do: no agent takes an issue labelled human task\nholds up:\n- ENG-7");
+    expect(groupsIn(card.detail)).toEqual([{ blocker: "ENG-8", issues: ["ENG-7"] }]);
+  });
+
+  it("says which blockers of a mixed card are the owner's own, and offers to queue only the others", () => {
+    const pairs = { "7": ["8", "9"], "12": ["8"] };
+    const own = { "9": "Human Task" };
+    const card = blockersCardText(pairs, about, true, own);
+    expect(card.question).toBe("Waiting on #8 and #9, which aren't queued\n#7 and #12 wait for them. #9 is yours to do, no agent takes it. Queue #8 too, plan it first, or skip the wait?");
+    expect(card.choices).toEqual([
+      { label: "queue #8 too", description: "#8 is queued to build; #9 stays yours to do" },
+      { label: "plan it first", description: "a planner writes #8 up first; the plan comes back to you to build; #9 stays yours to do" },
+      { label: "skip the wait", description: "#7 and #12 start on the next pass; #8 and #9 stay as they are" },
+    ]);
+    expect(groupsIn(card.detail)).toEqual(groupBlockers(pairs));
+    expect(queueable(pairs, own)).toEqual({ "7": ["8"], "12": ["8"] });
+    expect(queueable({ "7": ["9"] }, own)).toEqual({});
   });
 
   it("reads the detail back, whatever the tracker's ids look like", () => {

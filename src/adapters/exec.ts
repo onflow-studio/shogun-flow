@@ -22,14 +22,38 @@ export function commandWords(cmd: string, args: string[], cwd?: string): string 
  * Runs a command and never throws: a failure is a non-zero code with its stderr. But in a loop's
  * pass the watchdog gave up on (`src/core/pass.ts`): the command is killed, or not started, and
  * `PassCancelled` ends the pass there, so a killed command is never read as one that failed.
+ *
+ * The time limit is kept here, not by `execFile`: its own closes the command's output and ends
+ * it without saying so, and a command that still ended with 0 (it had just finished and the daemon
+ * was too busy to read what it said, or it ends cleanly when asked to) was a success with an empty
+ * answer. Here a command ended on its limit is a failure whatever it ended with.
  */
 export async function exec(cmd: string, args: string[], cwd?: string, timeoutMs = 60_000): Promise<ExecResult> {
+  const what = commandWords(cmd, args, cwd);
+  let late = false;
+  // The words `execFile` starts a failure with, so what reads a failure (`gated`) still knows this one said nothing of the host.
+  const ended = (stdout: string, stderr: string): ExecResult => ({ code: 1, stdout, stderr: `Command failed: ${what}: it was ended after ${timeoutMs / 1000} s${stderr ? `\n${stderr}` : ""}` });
   try {
-    const { stdout, stderr } = await passWait(commandWords(cmd, args, cwd), (signal) => pexec(cmd, args, { cwd, timeout: timeoutMs, maxBuffer: 10 * 1024 * 1024, signal }));
-    return { code: 0, stdout, stderr };
+    const { stdout, stderr } = await passWait(what, async (signal) => {
+      const running = pexec(cmd, args, { cwd, maxBuffer: 10 * 1024 * 1024, signal });
+      const limit = setTimeout(() => {
+        late = true;
+        // Its output first, as `execFile` does: a process it started may hold it open long after it is gone.
+        running.child.stdout?.destroy();
+        running.child.stderr?.destroy();
+        running.child.kill();
+      }, timeoutMs);
+      try {
+        return await running;
+      } finally {
+        clearTimeout(limit);
+      }
+    });
+    return late ? ended(stdout, stderr) : { code: 0, stdout, stderr };
   } catch (e) {
     if (e instanceof PassCancelled) throw e;
     const err = e as { code?: number | string; stdout?: string; stderr?: string; message: string };
+    if (late) return ended(err.stdout ?? "", err.stderr ?? "");
     return { code: typeof err.code === "number" ? err.code : 1, stdout: err.stdout ?? "", stderr: err.stderr || err.message };
   }
 }
@@ -78,6 +102,14 @@ export function envFileLines(req: { envFile?: { command: string } }): string[] {
 export function grantLines(req: { grants?: { command: string } }): string[] {
   if (!req.grants) return [];
   return [`__shogun_grant="$(${req.grants.command})" || exit 1`, 'eval "$__shogun_grant"', "unset __shogun_grant"];
+}
+
+/**
+ * The lines that export what a session starts with unless something set it already: the owner's
+ * shell, the environment file or a granted secret, all read before these.
+ */
+export function defaultLines(req: { envDefaults?: Record<string, string> }): string[] {
+  return Object.entries(req.envDefaults ?? {}).map(([k, v]) => `[ -n "\${${k}+x}" ] || export ${k}=${shq(v)}`);
 }
 
 /**

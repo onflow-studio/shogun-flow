@@ -115,6 +115,30 @@ function failed(what: string, stderr: string): Error {
   return isPaused(text) ? expected(e, true) : readTrouble(text, 0) ? expected(e) : e;
 }
 
+/** What a `gh` answer says, when it says anything: undefined for an empty one and for one that is not JSON. */
+function parsed<T>(text: string): T | undefined {
+  if (!text?.trim()) return undefined;
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * A `gh` answer as JSON. An empty one, or one that is not JSON (a `gh` cut short, a machine too
+ * busy to hand its output over), is a failed read named after its call, and one to expect: the
+ * next read asks again.
+ */
+export function answer<T>(what: string, text: string): T {
+  const value = parsed<T>(text);
+  if (value === undefined) throw expected(new Error(`${what}: ${text?.trim() ? "an answer that is not JSON" : "an empty answer"}`));
+  return value;
+}
+
+/** A call as its errors name it: `gh api graphql`, `gh pr view`. */
+const named = (args: string[]) => `gh ${args.slice(0, 2).join(" ")}`;
+
 /** `gh` in the repository, throwing with its reason when it fails. */
 class Gh {
   /** What each `get` last answered, by its address and filter, with the ETag it came with. */
@@ -127,8 +151,13 @@ class Gh {
 
   protected async gh(args: string[]): Promise<string> {
     const r = await this.run(args, this.repo);
-    if (r.code !== 0) throw failed(`gh ${args.slice(0, 2).join(" ")}`, r.stderr);
+    if (r.code !== 0) throw failed(named(args), r.stderr);
     return r.stdout;
+  }
+
+  /** A call that answers in JSON (`answer`). */
+  protected async json<T>(args: string[]): Promise<T> {
+    return answer<T>(named(args), await this.gh(args));
   }
 
   /**
@@ -142,7 +171,8 @@ class Gh {
     const { status, etag, body } = splitResponse(r.stdout);
     if (kept && status === 304) return kept.body;
     if (r.code !== 0) throw failed(`gh api ${path}`, r.stderr);
-    if (etag) {
+    // An empty answer is never kept: a 304 would hand it back for as long as GitHub's own does not change.
+    if (etag && body.trim()) {
       this.etags.delete(key);
       this.etags.set(key, { etag, body });
       if (this.etags.size > ETAGS_MAX) this.etags.delete(this.etags.keys().next().value!);
@@ -150,9 +180,14 @@ class Gh {
     return body;
   }
 
+  /** A `get` that answers in JSON (`answer`). */
+  protected async getJson<T>(path: string, jq: string): Promise<T> {
+    return answer<T>(`gh api ${path}`, await this.get(path, jq));
+  }
+
   /** Creates the labels that are missing; an existing one keeps its colour and description. */
   protected async labelsMissing(wanted: Array<[string, string, string]>): Promise<string[]> {
-    const existing = new Set((JSON.parse(await this.gh(["label", "list", "--limit", "200", "--json", "name"])) as Array<{ name: string }>).map((x) => x.name));
+    const existing = new Set((await this.json<Array<{ name: string }>>(["label", "list", "--limit", "200", "--json", "name"])).map((x) => x.name));
     const made: string[] = [];
     for (const [name, color, description] of wanted) {
       if (existing.has(name)) continue;
@@ -226,9 +261,7 @@ export class GithubTracker extends Gh implements Tracker {
   }
 
   private async readQueues(l: GithubLabels): Promise<Record<Queue, Issue[]>> {
-    const out = JSON.parse(await this.gh(["api", "graphql", "-F", "owner={owner}", "-F", "name={repo}", "-f", `ready=${l.ready}`, "-f", `plan=${l.plan}`, "-f", `next=${l.next}`, "-f", `query=${QUEUES_QUERY}`])) as {
-      data?: { repository?: ({ nameWithOwner: string } & Record<Queue, { nodes: GhQueued[] }>) | null };
-    };
+    const out = await this.json<{ data?: { repository?: ({ nameWithOwner: string } & Record<Queue, { nodes: GhQueued[] }>) | null } }>(["api", "graphql", "-F", "owner={owner}", "-F", "name={repo}", "-f", `ready=${l.ready}`, "-f", `plan=${l.plan}`, "-f", `next=${l.next}`, "-f", `query=${QUEUES_QUERY}`]);
     const repo = out.data?.repository;
     if (!repo) throw new Error("gh api graphql: the repository's queues did not come back");
     const open = (nodes: GhLinked[]) => nodes.filter((n) => n.state === "OPEN").map((n) => (n.repository.nameWithOwner === repo.nameWithOwner ? String(n.number) : `${n.repository.nameWithOwner}#${n.number}`));
@@ -261,8 +294,8 @@ export class GithubTracker extends Gh implements Tracker {
   async open(): Promise<Issue[]> {
     const now = this.now();
     if (this.opened && now - this.opened.at < this.pace.interval()) return this.opened.issues.map((i) => ({ ...i }));
-    const out = await this.gh(["issue", "list", "--state", "open", "--limit", "500", "--json", ISSUE_FIELDS]);
-    const issues = await this.withDependencies((JSON.parse(out) as GhIssue[]).map(toIssue).sort((a, b) => Number(a.id) - Number(b.id)));
+    const out = await this.json<GhIssue[]>(["issue", "list", "--state", "open", "--limit", "500", "--json", ISSUE_FIELDS]);
+    const issues = await this.withDependencies(out.map(toIssue).sort((a, b) => Number(a.id) - Number(b.id)));
     this.opened = { at: now, issues };
     return issues.map((i) => ({ ...i }));
   }
@@ -282,7 +315,7 @@ export class GithubTracker extends Gh implements Tracker {
     const query = `query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { nameWithOwner ${issues
       .map((i) => `i${i.id}: issue(number: ${i.id}) { blockedBy(first: 50) { ${node} } subIssues(first: 100) { ${node} } }`)
       .join(" ")} } }`;
-    const out = JSON.parse(await this.gh(["api", "graphql", "-F", "owner={owner}", "-F", "name={repo}", "-f", `query=${query}`])) as { data?: { repository?: GhDependencies | null } };
+    const out = await this.json<{ data?: { repository?: GhDependencies | null } }>(["api", "graphql", "-F", "owner={owner}", "-F", "name={repo}", "-f", `query=${query}`]);
     const repo = out.data?.repository;
     if (!repo) throw new Error("gh api graphql: the repository's issue dependencies did not come back");
     const open = (nodes: GhLinked[]) => nodes.filter((n) => n.state === "OPEN").map((n) => (n.repository.nameWithOwner === repo.nameWithOwner ? String(n.number) : `${n.repository.nameWithOwner}#${n.number}`));
@@ -306,20 +339,20 @@ export class GithubTracker extends Gh implements Tracker {
   }
 
   private async labelled(label: string): Promise<Issue[]> {
-    const out = await this.gh(["issue", "list", "--state", "open", "--label", label, "--limit", "50", "--json", ISSUE_FIELDS]);
-    return (JSON.parse(out) as GhIssue[]).map(toIssue).sort((a, b) => Number(a.id) - Number(b.id));
+    const out = await this.json<GhIssue[]>(["issue", "list", "--state", "open", "--label", label, "--limit", "50", "--json", ISSUE_FIELDS]);
+    return out.map(toIssue).sort((a, b) => Number(a.id) - Number(b.id));
   }
 
   async issue(id: string): Promise<Issue | null> {
     if (!/^\d+$/.test(id)) return null;
     const r = await this.run(["issue", "view", id, "--json", ISSUE_FIELDS], this.repo);
-    return r.code === 0 ? toIssue(JSON.parse(r.stdout) as GhIssue) : null;
+    return r.code === 0 ? toIssue(answer<GhIssue>("gh issue view", r.stdout)) : null;
   }
 
   /** The issue's comments for `shogun-issue view`, as `commentsText` cuts them. */
   async comments(issue: string): Promise<string> {
     if (!/^\d+$/.test(issue)) throw new Error(`there is no issue ${issue} on GitHub: an issue is a number`);
-    const { comments } = JSON.parse(await this.gh(["issue", "view", issue, "--json", "comments"])) as { comments: Array<{ author: { login: string } | null; body: string; createdAt: string }> | null };
+    const { comments } = await this.json<{ comments: Array<{ author: { login: string } | null; body: string; createdAt: string }> | null }>(["issue", "view", issue, "--json", "comments"]);
     return commentsText((comments ?? []).map((c) => ({ author: c.author?.login ?? null, createdAt: c.createdAt, body: c.body })));
   }
 
@@ -331,8 +364,8 @@ export class GithubTracker extends Gh implements Tracker {
 
   /** Issues in any state that GitHub's search matches the words to (titles and bodies), newest first. */
   async search(words: string, limit: number): Promise<Issue[]> {
-    const out = await this.gh(["issue", "list", "--search", words, "--state", "all", "--limit", String(limit), "--json", "number,title,state,closedAt,labels,url,body"]);
-    return (JSON.parse(out) as Array<GhIssue & { closedAt: string | null }>)
+    const out = await this.json<Array<GhIssue & { closedAt: string | null }>>(["issue", "list", "--search", words, "--state", "all", "--limit", String(limit), "--json", "number,title,state,closedAt,labels,url,body"]);
+    return out
       .map((i) => ({ ...toIssue(i), closedAt: i.state !== "OPEN" && i.closedAt ? Date.parse(i.closedAt) : null }))
       .sort((a, b) => Number(b.id) - Number(a.id));
   }
@@ -434,7 +467,7 @@ export class GithubTracker extends Gh implements Tracker {
   /** Reopened when it was closed, off both queues, and the note always said: the owner asked for the revert. */
   async reopen(issue: string, note: string): Promise<void> {
     const l = this.labels();
-    const { state } = JSON.parse(await this.gh(["issue", "view", issue, "--json", "state"])) as { state: string };
+    const { state } = await this.json<{ state: string }>(["issue", "view", issue, "--json", "state"]);
     if (state !== "OPEN") await this.gh(["issue", "reopen", issue]);
     await this.relabel(issue, null, [l.ready, l.plan, l.working, l.review], note, true);
   }
@@ -482,7 +515,7 @@ export class GithubCodeHost extends Gh implements CodeHost {
   }
 
   async repoInfo(): Promise<{ slug: string; baseBranch: string }> {
-    const r = JSON.parse(await this.gh(["repo", "view", "--json", "nameWithOwner,defaultBranchRef"])) as { nameWithOwner: string; defaultBranchRef: { name: string } | null };
+    const r = await this.json<{ nameWithOwner: string; defaultBranchRef: { name: string } | null }>(["repo", "view", "--json", "nameWithOwner,defaultBranchRef"]);
     return { slug: r.nameWithOwner, baseBranch: r.defaultBranchRef?.name || "main" };
   }
 
@@ -491,8 +524,8 @@ export class GithubCodeHost extends Gh implements CodeHost {
   }
 
   async prForBranch(branch: string): Promise<number | null> {
-    const out = await this.gh(["pr", "list", "--head", branch, "--state", "all", "--limit", "1", "--json", "number"]);
-    return (JSON.parse(out) as Array<{ number: number }>)[0]?.number ?? null;
+    const out = await this.json<Array<{ number: number }>>(["pr", "list", "--head", branch, "--state", "all", "--limit", "1", "--json", "number"]);
+    return out[0]?.number ?? null;
   }
 
   /** A pull request, read once for the reads a pass makes of it in a row. */
@@ -518,7 +551,7 @@ export class GithubCodeHost extends Gh implements CodeHost {
       if (/Could not resolve to a PullRequest|\bHTTP 404\b/i.test(r.stderr)) return null;
       throw failed("gh pr view", r.stderr);
     }
-    const pr = JSON.parse(r.stdout) as { number: number; url: string; state: string; mergedAt: string | null; statusCheckRollup: RollupItem[] | null; headRefName: string; headRefOid: string; mergeable: string; isDraft?: boolean; labels: Array<{ name: string }> | null; files: Array<{ path: string }> | null; changedFiles: number; commits?: Array<{ oid: string; committedDate: string }> };
+    const pr = answer<{ number: number; url: string; state: string; mergedAt: string | null; statusCheckRollup: RollupItem[] | null; headRefName: string; headRefOid: string; mergeable: string; isDraft?: boolean; labels: Array<{ name: string }> | null; files: Array<{ path: string }> | null; changedFiles: number; commits?: Array<{ oid: string; committedDate: string }> }>("gh pr view", r.stdout);
     const files = (pr.files ?? []).map((f) => f.path);
     let checks = rollup(pr.statusCheckRollup ?? []);
     if (checks === "green" && pr.state === "OPEN" && (await this.runsUnderway(pr.headRefOid))) checks = "pending";
@@ -548,12 +581,7 @@ export class GithubCodeHost extends Gh implements CodeHost {
   private async runsUnderway(sha: string): Promise<boolean> {
     const out = await this.run(["run", "list", "--commit", sha, "--limit", "50", "--json", "status"], this.repo);
     if (out.code !== 0) return false;
-    let rows: unknown;
-    try {
-      rows = JSON.parse(out.stdout || "[]");
-    } catch {
-      return false;
-    }
+    const rows = parsed<unknown>(out.stdout);
     return Array.isArray(rows) && rows.some((r: { status?: string }) => UNDERWAY.has(r?.status ?? ""));
   }
 
@@ -571,7 +599,7 @@ export class GithubCodeHost extends Gh implements CodeHost {
 
   /** The base branch's head, its check runs and its commit statuses there, as one rollup. */
   async baseChecks(base: string, deployWorkflow: string | null = null): Promise<BaseChecks> {
-    const commit = JSON.parse(await this.get(`repos/{owner}/{repo}/commits/${encodeURIComponent(base)}`, "{sha, html_url}")) as { sha: string; html_url: string };
+    const commit = await this.getJson<{ sha: string; html_url: string }>(`repos/{owner}/{repo}/commits/${encodeURIComponent(base)}`, "{sha, html_url}");
     const items = await this.testingChecks(await this.checkItems(commit.sha), commit.sha, deployWorkflow);
     return { head: commit.sha, checks: rollup(items), failed: failedNames(items), done: doneNames(items), url: commit.html_url };
   }
@@ -587,7 +615,7 @@ export class GithubCodeHost extends Gh implements CodeHost {
     const deploys = new Set<number>();
     if (deployWorkflow) {
       const out = await this.run(["run", "list", "--workflow", deployWorkflow, "--commit", sha, "--limit", "30", "--json", "databaseId"], this.repo);
-      if (out.code === 0) for (const r of JSON.parse(out.stdout || "[]") as Array<{ databaseId: number }>) deploys.add(r.databaseId);
+      if (out.code === 0) for (const r of parsed<Array<{ databaseId: number }>>(out.stdout) ?? []) deploys.add(r.databaseId);
     }
     const left = new Set<RollupItem>();
     for (const i of red) {
@@ -601,15 +629,15 @@ export class GithubCodeHost extends Gh implements CodeHost {
   private async failedInSetup(job: number): Promise<boolean> {
     const out = await this.run(["api", `repos/{owner}/{repo}/actions/jobs/${job}`, "--jq", "[.steps[]? | {name, conclusion}]"], this.repo);
     if (out.code !== 0) return false;
-    const steps = JSON.parse(out.stdout || "[]") as Array<{ name: string; conclusion: string | null }>;
+    const steps = parsed<Array<{ name: string; conclusion: string | null }>>(out.stdout) ?? [];
     const failed = steps.find((s) => s.conclusion != null && s.conclusion !== "success" && s.conclusion !== "skipped" && s.conclusion !== "neutral");
     return !!failed && isSetupStep(failed.name);
   }
 
   /** A commit's check runs and statuses, in the rollup's terms. */
   private async checkItems(sha: string): Promise<Array<RollupItem & { id?: number; url?: string }>> {
-    const runs = JSON.parse(await this.get(`repos/{owner}/{repo}/commits/${sha}/check-runs?per_page=100`, "[.check_runs[] | {id, name, status, conclusion, details_url}]")) as Array<{ id: number; name: string; status: string; conclusion: string | null; details_url?: string | null }>;
-    const statuses = JSON.parse(await this.get(`repos/{owner}/{repo}/commits/${sha}/status`, "[.statuses[] | {context, state}]")) as Array<{ context: string; state: string }>;
+    const runs = await this.getJson<Array<{ id: number; name: string; status: string; conclusion: string | null; details_url?: string | null }>>(`repos/{owner}/{repo}/commits/${sha}/check-runs?per_page=100`, "[.check_runs[] | {id, name, status, conclusion, details_url}]");
+    const statuses = await this.getJson<Array<{ context: string; state: string }>>(`repos/{owner}/{repo}/commits/${sha}/status`, "[.statuses[] | {context, state}]");
     return [...runs.map((r) => ({ id: r.id, name: r.name, status: upper(r.status)!, conclusion: upper(r.conclusion), ...(r.details_url ? { url: r.details_url } : {}) })), ...statuses.map((s) => ({ context: s.context, state: upper(s.state)! }))];
   }
 
@@ -621,7 +649,7 @@ export class GithubCodeHost extends Gh implements CodeHost {
 
   /** The base branch's commits around `since` that carry the commit status `context`, one deploy each: the commits first, then each one's statuses. */
   async deployStatuses(context: string, base: string, since: number): Promise<DeployRun[]> {
-    const commits = JSON.parse(await this.get(`repos/{owner}/{repo}/commits?sha=${encodeURIComponent(base)}&since=${new Date(since - DEPLOY_COMMIT_MARGIN_MS).toISOString()}&per_page=30`, "[.[] | {sha, html_url}]")) as Array<{ sha: string; html_url: string }>;
+    const commits = await this.getJson<Array<{ sha: string; html_url: string }>>(`repos/{owner}/{repo}/commits?sha=${encodeURIComponent(base)}&since=${new Date(since - DEPLOY_COMMIT_MARGIN_MS).toISOString()}&per_page=30`, "[.[] | {sha, html_url}]");
     const runs: DeployRun[] = [];
     for (const commit of commits) {
       const statuses = await this.get(`repos/{owner}/{repo}/commits/${commit.sha}/statuses?per_page=100`, "[.[] | {id, state, context, target_url, created_at}]");
@@ -633,7 +661,7 @@ export class GithubCodeHost extends Gh implements CodeHost {
 
   /** A workflow run's jobs and their conclusions, in lower case. */
   async deployJobs(runId: number): Promise<DeployJob[]> {
-    const rows = JSON.parse(await this.gh(["run", "view", String(runId), "--json", "jobs", "--jq", "[.jobs[] | {name, conclusion}]"]) || "[]") as Array<{ name: string; conclusion: string | null }>;
+    const rows = await this.json<Array<{ name: string; conclusion: string | null }>>(["run", "view", String(runId), "--json", "jobs", "--jq", "[.jobs[] | {name, conclusion}]"]);
     return rows.map((j) => ({ name: j.name, conclusion: j.conclusion ? j.conclusion.toLowerCase() : null }));
   }
 
@@ -644,7 +672,7 @@ export class GithubCodeHost extends Gh implements CodeHost {
 
   /** Asks for each failing check run at the pull request's head again; a commit status cannot be asked for. */
   async rerunChecks(pr: number): Promise<void> {
-    const { headRefOid } = JSON.parse(await this.gh(["pr", "view", String(pr), "--json", "headRefOid"])) as { headRefOid: string };
+    const { headRefOid } = await this.json<{ headRefOid: string }>(["pr", "view", String(pr), "--json", "headRefOid"]);
     const failed = (await this.checkItems(headRefOid)).filter((i) => isRed(i) && i.id != null);
     if (!failed.length) throw new Error(`pull request #${pr} has no failing check run to run again`);
     for (const i of failed) await this.wrote(["api", "--method", "POST", `repos/{owner}/{repo}/check-runs/${i.id}/rerequest`]);
@@ -654,7 +682,7 @@ export class GithubCodeHost extends Gh implements CodeHost {
     const now = this.now();
     let base = this.bases.get(pr);
     if (!base || now - base.at >= EXPECTED_MS) {
-      const { baseRefName } = JSON.parse(await this.gh(["pr", "view", String(pr), "--json", "baseRefName"])) as { baseRefName: string };
+      const { baseRefName } = await this.json<{ baseRefName: string }>(["pr", "view", String(pr), "--json", "baseRefName"]);
       base = { at: now, name: baseRefName };
       this.bases.set(pr, base);
     }
@@ -664,13 +692,11 @@ export class GithubCodeHost extends Gh implements CodeHost {
 
   /** GitHub's own revert (the button on a merged pull request): a branch from the base with the merge or squash commit reverted. A revert that conflicts is refused, never forced. */
   async revert(pr: number): Promise<{ number: number; url: string; branch: string }> {
-    const info = JSON.parse(await this.gh(["pr", "view", String(pr), "--json", "id,title,state"])) as { id: string; title: string; state: string };
+    const info = await this.json<{ id: string; title: string; state: string }>(["pr", "view", String(pr), "--json", "id,title,state"]);
     if (info.state !== "MERGED") throw new Error(`pull request #${pr} is ${info.state.toLowerCase()}, not merged`);
     const query = "mutation($id: ID!, $title: String!, $body: String!) { revertPullRequest(input: { pullRequestId: $id, title: $title, body: $body }) { revertPullRequest { number url headRefName } } }";
     const body = `Reverts #${pr}. Opened from shogun-flow's board by the owner: it is never merged on its own.`;
-    const out = JSON.parse(await this.gh(["api", "graphql", "-f", `query=${query}`, "-f", `id=${info.id}`, "-f", `title=Revert #${pr}: ${info.title}`, "-f", `body=${body}`])) as {
-      data?: { revertPullRequest?: { revertPullRequest?: { number: number; url: string; headRefName: string } | null } | null };
-    };
+    const out = await this.json<{ data?: { revertPullRequest?: { revertPullRequest?: { number: number; url: string; headRefName: string } | null } | null } }>(["api", "graphql", "-f", `query=${query}`, "-f", `id=${info.id}`, "-f", `title=Revert #${pr}: ${info.title}`, "-f", `body=${body}`]);
     const made = out.data?.revertPullRequest?.revertPullRequest;
     if (!made) throw new Error(`gh api graphql: GitHub did not open a revert of #${pr}`);
     return { number: made.number, url: made.url, branch: made.headRefName };
@@ -679,7 +705,7 @@ export class GithubCodeHost extends Gh implements CodeHost {
   /** Checks on recent pull requests, a PR workflow, or required checks on the base branch. */
   async checksExpected(): Promise<boolean> {
     if (this.expected && Date.now() - this.expected.at < EXPECTED_MS) return this.expected.value;
-    const recent = JSON.parse(await this.gh(["pr", "list", "--state", "all", "--limit", "10", "--json", "statusCheckRollup"])) as Array<{ statusCheckRollup: RollupItem[] | null }>;
+    const recent = await this.json<Array<{ statusCheckRollup: RollupItem[] | null }>>(["pr", "list", "--state", "all", "--limit", "10", "--json", "statusCheckRollup"]);
     const value = recent.some((p) => (p.statusCheckRollup ?? []).length > 0) || (await this.prWorkflows()) || (await this.requiredChecks());
     this.expected = { at: Date.now(), value };
     return value;
@@ -692,7 +718,7 @@ export class GithubCodeHost extends Gh implements CodeHost {
       if (/not found|404/i.test(r.stderr)) return false;
       throw failed("gh api", r.stderr);
     }
-    const required = JSON.parse(r.stdout) as { contexts?: string[]; checks?: unknown[] };
+    const required = answer<{ contexts?: string[]; checks?: unknown[] }>("gh api", r.stdout);
     return !!required.contexts?.length || !!required.checks?.length;
   }
 
@@ -702,15 +728,15 @@ export class GithubCodeHost extends Gh implements CodeHost {
       if (/not found|404/i.test(r.stderr)) return false;
       throw failed("gh api", r.stderr);
     }
-    for (const path of (JSON.parse(r.stdout) as string[]).filter((p) => /\.ya?ml$/.test(p))) {
+    for (const path of answer<string[]>("gh api", r.stdout).filter((p) => /\.ya?ml$/.test(p))) {
       if (onPullRequests(await this.gh(["api", `repos/{owner}/{repo}/contents/${path}`, "-H", "Accept: application/vnd.github.raw"]))) return true;
     }
     return false;
   }
 
   async touched(pr: number, from: string, to: string): Promise<string[]> {
-    const own = new Set(((JSON.parse(await this.gh(["pr", "view", String(pr), "--json", "files"])) as { files: Array<{ path: string }> | null }).files ?? []).map((f) => f.path));
-    const changed = JSON.parse(await this.gh(["api", `repos/{owner}/{repo}/compare/${from}...${to}`, "--jq", "[.files[]?.filename]"])) as string[];
+    const own = new Set(((await this.json<{ files: Array<{ path: string }> | null }>(["pr", "view", String(pr), "--json", "files"])).files ?? []).map((f) => f.path));
+    const changed = await this.json<string[]>(["api", `repos/{owner}/{repo}/compare/${from}...${to}`, "--jq", "[.files[]?.filename]"]);
     return changed.filter((f) => own.has(f));
   }
 }
@@ -721,7 +747,7 @@ export class GithubCodeHost extends Gh implements CodeHost {
  * commit carries no status of that context.
  */
 export function parseStatusDeploys(commit: { sha: string; html_url: string }, statusesJson: string, context: string): DeployRun | null {
-  const rows = (JSON.parse(statusesJson || "[]") as Array<{ id: number; state: string; context: string; target_url?: string | null; created_at: string }>)
+  const rows = answer<Array<{ id: number; state: string; context: string; target_url?: string | null; created_at: string }>>("gh api, a commit's statuses", statusesJson)
     .filter((s) => s.context === context)
     .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at) || a.id - b.id);
   const first = rows[0];
@@ -743,7 +769,7 @@ export function parseStatusDeploys(commit: { sha: string; html_url: string }, st
 
 /** `gh run list --json …` as deploy runs: status and conclusion in lower case, the times as numbers; a row that is not a run is left out. */
 export function parseDeploys(json: string): DeployRun[] {
-  const rows = JSON.parse(json || "[]") as Array<{ databaseId: number; name: string; status: string; conclusion: string | null; headSha: string; createdAt: string; startedAt?: string; updatedAt: string; url: string }>;
+  const rows = answer<Array<{ databaseId: number; name: string; status: string; conclusion: string | null; headSha: string; createdAt: string; startedAt?: string; updatedAt: string; url: string }>>("gh run list", json);
   return rows
     .filter((r) => typeof r.databaseId === "number")
     .map((r) => {

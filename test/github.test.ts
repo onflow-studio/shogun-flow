@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { ExecResult } from "../src/adapters/exec.ts";
-import { GithubCodeHost, GithubTracker, isSetupStep, parseStatusDeploys } from "../src/adapters/github.ts";
+import { answer, GithubCodeHost, GithubTracker, isSetupStep, parseStatusDeploys } from "../src/adapters/github.ts";
 import { planDispatch } from "../src/core/dispatcher.ts";
 import { isExpected, isQuiet } from "../src/log.ts";
 
@@ -622,6 +622,67 @@ describe("GitHub Issues as the tracker", () => {
     expect([isExpected(other), isQuiet(other)]).toEqual([false, false]);
     const pr = await host({ code: 1, stderr: "GitHub calls are paused: github.com cannot be reached, trying again shortly" }).t.pr(41).catch((e: Error) => e);
     expect([(pr as Error).message.startsWith("gh pr view: GitHub calls are paused"), isQuiet(pr)]).toEqual([true, true]);
+  });
+
+  it("reads an answer as JSON, and an empty one or one that is not JSON as a failed read to expect, named after its call", () => {
+    expect(answer<{ data: number[] }>("gh api graphql", ' {"data": [1, 2]}\n')).toEqual({ data: [1, 2] });
+    expect(answer("gh pr list", "[]")).toEqual([]);
+    expect(answer("gh api", "null")).toBeNull();
+    const read = (text: string) => {
+      try {
+        return answer("gh api graphql", text);
+      } catch (e) {
+        return e;
+      }
+    };
+    for (const [text, message] of [
+      ["", "gh api graphql: an empty answer"],
+      [" \n", "gh api graphql: an empty answer"],
+      ['{"data": {"repository"', "gh api graphql: an answer that is not JSON"],
+      ["<html>Bad gateway</html>", "gh api graphql: an answer that is not JSON"],
+    ] as const) {
+      const e = read(text);
+      expect(e).toBeInstanceOf(Error);
+      expect(e).not.toBeInstanceOf(SyntaxError);
+      expect([(e as Error).message, isExpected(e), isQuiet(e)]).toEqual([message, true, false]);
+    }
+  });
+
+  it("reads a gh that ended well with nothing to say as a failed read of the queues, and asks again at the next read", async () => {
+    let stdout = "";
+    const calls: string[][] = [];
+    const t = new GithubTracker("/tmp/widgets", () => LABELS, () => false, async (args) => (calls.push(args), { code: 0, stdout, stderr: "" }));
+    const empty = await t.ready().catch((e: Error) => e);
+    expect([(empty as Error).message, isExpected(empty), isQuiet(empty)]).toEqual(["gh api graphql: an empty answer", true, false]);
+    stdout = queues({ ready: [queued(4, "ready")] }).slice(0, 40);
+    const cut = await t.toPlan().catch((e: Error) => e);
+    expect([(cut as Error).message, isExpected(cut)]).toEqual(["gh api graphql: an answer that is not JSON", true]);
+    // Nothing of a failed read is kept: the next one asks GitHub again.
+    stdout = queues({ ready: [queued(4, "ready")] });
+    expect((await t.ready()).map((i) => i.id)).toEqual(["4"]);
+    expect(calls).toHaveLength(3);
+  });
+
+  it("reads an empty answer about an issue, a pull request or the base branch as a failed read too", async () => {
+    const failing = async (read: Promise<unknown>) => ((await read.catch((e: Error) => e)) as Error).message;
+    expect(await failing(tracker({}).t.issue("7"))).toBe("gh issue view: an empty answer");
+    expect(await failing(tracker({}).t.open())).toBe("gh issue list: an empty answer");
+    expect(await failing(host({}).t.pr(41))).toBe("gh pr view: an empty answer");
+    expect(await failing(host({}).t.prForBranch("shogun/7"))).toBe("gh pr list: an empty answer");
+    expect(await failing(host({}).t.baseChecks("main"))).toBe("gh api repos/{owner}/{repo}/commits/main: an empty answer");
+  });
+
+  it("never keeps an empty answer with its ETag: a 304 after it would have nothing to hand back", async () => {
+    const answers = ['HTTP/2.0 200 OK\nEtag: "a1"\n\n', 'HTTP/2.0 200 OK\nEtag: "a2"\n\n3\n'];
+    const calls: string[][] = [];
+    const t = new GithubCodeHost("/tmp/widgets", () => "hold", async (args) => {
+      calls.push(args);
+      return { code: 0, stdout: args[0] === "pr" ? JSON.stringify({ baseRefName: "main" }) : answers.shift()!, stderr: "" };
+    });
+    expect(await t.behind(41, "1f3a9c0")).toBe(false);
+    expect(await t.behind(41, "1f3a9c0")).toBe(true);
+    // The second read carried no ETag of the empty answer.
+    expect(calls.filter((c) => c[0] === "api").map((c) => c.includes("-H"))).toEqual([false, false]);
   });
 
   it("takes an issue off both queues when a run claims it", async () => {

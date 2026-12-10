@@ -5,7 +5,7 @@ import { type ActivityKind, type ActivityRow, KIND_TYPES, PLUMBING, searchedNumb
 import { sampleMinute, type UsageSample } from "./accounts.ts";
 import type { BedrockTokens } from "./bedrock.ts";
 import { type Sample, thin } from "./metrics.ts";
-import { HELD, LIVE, MERGE_QUEUED, OWNER_WAITS, type Card, type CardKind, type Choice, type EventRow, type ChatKind, type HrMessage, type FinishedRun, type MergedPr, type ReportState, type RoleStats, type Run, type SessionUsage, type ShippedRow, type TokenStats, type TouchStats, type TriageRule, type TriageVerdict, type Usage } from "./types.ts";
+import { HELD, LIVE, MERGE_QUEUED, OWNER_WAITS, type Card, type CardKind, type Choice, type CtoRecord, type EventRow, type ChatKind, type HrMessage, type FinishedRun, type MergedPr, type ReportState, type RoleStats, type Run, type SessionUsage, type ShippedRow, type TokenStats, type TouchStats, type TriageRule, type TriageVerdict, type Usage } from "./types.ts";
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS runs (
@@ -52,7 +52,7 @@ CREATE TABLE IF NOT EXISTS shipped (
 );
 CREATE TABLE IF NOT EXISTS metrics (
   ts INTEGER PRIMARY KEY, agents INTEGER NOT NULL, merges INTEGER NOT NULL, opened INTEGER NOT NULL, answered INTEGER NOT NULL,
-  load REAL NOT NULL, memory REAL NOT NULL, headroom TEXT NOT NULL DEFAULT '{}'
+  load REAL NOT NULL, memory REAL NOT NULL, headroom TEXT NOT NULL DEFAULT '{}', cpu REAL
 );
 CREATE TABLE IF NOT EXISTS account_usage (
   account TEXT NOT NULL, at INTEGER NOT NULL, five_hour REAL, seven_day REAL,
@@ -75,7 +75,7 @@ function run(r: Row): Run {
 }
 
 function card(r: Row): Card {
-  return { ...(r as unknown as Card), choices: JSON.parse(String(r.choices)) as Choice[], triage: (r.triage as TriageVerdict | null) ?? null, before: r.before ? (JSON.parse(String(r.before)) as Card["before"]) : null, pattern: (r.pattern as string | null) ?? null, snoozed_until: (r.snoozed_until as number | null) ?? null, report_state: r.report_state ? JSON.parse(String(r.report_state)) as ReportState : null, reread_heads: r.reread_heads ? JSON.parse(String(r.reread_heads)) as string[] : [] };
+  return { ...(r as unknown as Card), choices: JSON.parse(String(r.choices)) as Choice[], triage: (r.triage as TriageVerdict | null) ?? null, before: r.before ? (JSON.parse(String(r.before)) as Card["before"]) : null, pattern: (r.pattern as string | null) ?? null, snoozed_until: (r.snoozed_until as number | null) ?? null, report_state: r.report_state ? JSON.parse(String(r.report_state)) as ReportState : null, reread_heads: r.reread_heads ? JSON.parse(String(r.reread_heads)) as string[] : [], cto: r.cto ? (JSON.parse(String(r.cto)) as CtoRecord) : null };
 }
 
 function triageRule(r: Row): TriageRule {
@@ -103,7 +103,7 @@ export class Db {
     if (!columns.includes("ports")) this.db.exec("ALTER TABLE runs ADD COLUMN ports TEXT");
     this.migrateCards();
     const cardColumns = (this.db.prepare("PRAGMA table_info(cards)").all() as Array<{ name: string }>).map((c) => c.name);
-    for (const column of ["triage", "before", "pattern"]) if (!cardColumns.includes(column)) this.db.exec(`ALTER TABLE cards ADD COLUMN ${column} TEXT`);
+    for (const column of ["triage", "before", "pattern", "cto"]) if (!cardColumns.includes(column)) this.db.exec(`ALTER TABLE cards ADD COLUMN ${column} TEXT`);
     if (!cardColumns.includes("snoozed_until")) this.db.exec("ALTER TABLE cards ADD COLUMN snoozed_until INTEGER");
     if (!cardColumns.includes("report_state")) this.db.exec("ALTER TABLE cards ADD COLUMN report_state TEXT");
     if (!cardColumns.includes("reread_heads")) this.db.exec("ALTER TABLE cards ADD COLUMN reread_heads TEXT");
@@ -117,6 +117,9 @@ export class Db {
     }
     const chatColumns = (this.db.prepare("PRAGMA table_info(hr_messages)").all() as Array<{ name: string }>).map((c) => c.name);
     if (!chatColumns.includes("chat")) this.db.exec("ALTER TABLE hr_messages ADD COLUMN chat TEXT NOT NULL DEFAULT 'hr'");
+    // The CPU's busy share beside the load average: null on the samples from before it was measured.
+    const metricColumns = (this.db.prepare("PRAGMA table_info(metrics)").all() as Array<{ name: string }>).map((c) => c.name);
+    if (!metricColumns.includes("cpu")) this.db.exec("ALTER TABLE metrics ADD COLUMN cpu REAL");
   }
 
   /**
@@ -468,14 +471,14 @@ export class Db {
   /** Keeps one sample; a second at the same instant replaces it. */
   sample(s: Sample): void {
     this.db
-      .prepare("INSERT OR REPLACE INTO metrics (ts, agents, merges, opened, answered, load, memory, headroom) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
-      .run(s.ts, s.agents, s.merges, s.opened, s.answered, s.load, s.memory, JSON.stringify(s.headroom));
+      .prepare("INSERT OR REPLACE INTO metrics (ts, agents, merges, opened, answered, load, cpu, memory, headroom) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
+      .run(s.ts, s.agents, s.merges, s.opened, s.answered, s.load, s.cpu ?? null, s.memory, JSON.stringify(s.headroom));
   }
 
   /** The samples between `since` and `until`, thinned to `points` at most, oldest first. */
   metrics(since: number, until: number, points?: number): Sample[] {
     const rows = this.db.prepare("SELECT * FROM metrics WHERE ts >= ? AND ts <= ? ORDER BY ts").all(since, until) as Array<Row & { headroom: string }>;
-    const samples = rows.map((r) => ({ ts: Number(r.ts), agents: Number(r.agents), merges: Number(r.merges), opened: Number(r.opened), answered: Number(r.answered), load: Number(r.load), memory: Number(r.memory), headroom: JSON.parse(r.headroom || "{}") as Record<string, number> }));
+    const samples = rows.map((r) => ({ ts: Number(r.ts), agents: Number(r.agents), merges: Number(r.merges), opened: Number(r.opened), answered: Number(r.answered), load: Number(r.load), cpu: r.cpu == null ? null : Number(r.cpu), memory: Number(r.memory), headroom: JSON.parse(r.headroom || "{}") as Record<string, number> }));
     return thin(samples, since, until, points);
   }
 
@@ -742,9 +745,10 @@ export class Db {
     return true;
   }
 
-  triageCard(id: number, t: { triage: TriageVerdict; question?: string; choices?: Choice[]; before?: Card["before"]; pattern?: string | null }): Card | null {
+  /** Triage's verdict written on a pending card, which opens; with `hold` it stays pending, for the CTO to read. Null when the card is no longer pending. */
+  triageCard(id: number, t: { triage: TriageVerdict; question?: string; choices?: Choice[]; before?: Card["before"]; pattern?: string | null }, hold = false): Card | null {
     const r = this.db
-      .prepare("UPDATE cards SET status = 'open', triage = ?, question = COALESCE(?, question), choices = COALESCE(?, choices), before = ?, pattern = ? WHERE id = ? AND status = 'pending'")
+      .prepare(`UPDATE cards SET status = '${hold ? "pending" : "open"}', triage = ?, question = COALESCE(?, question), choices = COALESCE(?, choices), before = ?, pattern = ? WHERE id = ? AND status = 'pending'`)
       .run(t.triage, t.question ?? null, t.choices ? JSON.stringify(t.choices) : null, t.before ? JSON.stringify(t.before) : null, t.pattern || null, id);
     return Number(r.changes) ? this.getCard(id) : null;
   }
@@ -752,14 +756,57 @@ export class Db {
   /** The owner's last answers to cards of this kind on the project, newest first, each with its card's id: what they decided before, for triage. Never triage's own. */
   pastAnswers(project: string, kind: CardKind, limit = 20): Array<{ id: number; question: string; answer: string; ts: number }> {
     return (this.db
-      .prepare("SELECT id, COALESCE(json_extract(before, '$.question'), question) AS question, answer, answered_at AS ts FROM cards WHERE project = ? AND kind = ? AND status = 'answered' AND answer IS NOT NULL AND answer NOT LIKE '(%' AND answer <> 'replaced' AND triage IS NOT 'handled' ORDER BY answered_at DESC, id DESC LIMIT ?")
+      .prepare("SELECT id, COALESCE(json_extract(before, '$.question'), question) AS question, answer, answered_at AS ts FROM cards WHERE project = ? AND kind = ? AND status = 'answered' AND answer IS NOT NULL AND answer NOT LIKE '(%' AND answer <> 'replaced' AND triage IS NOT 'handled' AND (cto IS NULL OR json_extract(cto, '$.verdict') NOT IN ('decided', 'waits', 'note') OR json_extract(cto, '$.overruled') IS NOT NULL) ORDER BY answered_at DESC, id DESC LIMIT ?")
       .all(project, kind, limit) as Row[]).map((r) => ({ id: Number(r.id), question: String(r.question), answer: String(r.answer), ts: Number(r.ts) }));
   }
 
   /** A card as a precedent: one of this project and kind the owner answered in their own words (never triage's). Null otherwise. */
   precedent(project: string, kind: CardKind, id: number): Card | null {
     const c = this.getCard(id);
-    return c && c.project === project && c.kind === kind && c.status === "answered" && c.answer && c.triage !== "handled" && !c.answer.startsWith("(") && c.answer !== "replaced" ? c : null;
+    return c && c.project === project && c.kind === kind && c.status === "answered" && c.answer && c.triage !== "handled" && !c.answer.startsWith("(") && c.answer !== "replaced" && (!c.cto || !["decided", "waits", "note"].includes(c.cto.verdict) || c.cto.overruled) ? c : null;
+  }
+
+  // ---- what the CTO decided ----
+
+  /**
+   * The CTO's reading written on a pending card: with `open` the card opens (an escalation, or a
+   * decision about to be applied through the owner's own answer), with its question and choices
+   * rewritten when given. Null when the card is no longer pending.
+   */
+  ctoCard(id: number, record: CtoRecord, t: { open: boolean; question?: string; choices?: Choice[]; before?: Card["before"]; pattern?: string | null } = { open: true }): Card | null {
+    const r = this.db
+      .prepare(`UPDATE cards SET status = '${t.open ? "open" : "pending"}', cto = ?, question = COALESCE(?, question), choices = COALESCE(?, choices), before = COALESCE(before, ?), pattern = COALESCE(pattern, ?) WHERE id = ? AND status = 'pending'`)
+      .run(JSON.stringify(record), t.question ?? null, t.choices ? JSON.stringify(t.choices) : null, t.before ? JSON.stringify(t.before) : null, t.pattern || null, id);
+    return Number(r.changes) ? this.getCard(id) : null;
+  }
+
+  /** A pending card nobody reads any more opens as it is, for the owner. */
+  openPending(id: number): Card | null {
+    const r = this.db.prepare("UPDATE cards SET status = 'open' WHERE id = ? AND status = 'pending'").run(id);
+    return Number(r.changes) ? this.getCard(id) : null;
+  }
+
+  /** The record on a card rewritten, whatever its status: a decision that could not be applied, an overrule. */
+  setCto(id: number, record: CtoRecord): void {
+    this.db.prepare("UPDATE cards SET cto = ? WHERE id = ?").run(JSON.stringify(record), id);
+  }
+
+  /** The owner overruled a decision: the card's answer is the owner's from now on, a precedent as any answer of theirs. */
+  overruleCard(id: number, answer: string, record: CtoRecord): void {
+    this.db.prepare("UPDATE cards SET status = 'answered', answer = ?, cto = ? WHERE id = ?").run(answer, JSON.stringify(record), id);
+  }
+
+  /** The cards the CTO decided (decided, waits, note), newest first: of these projects, of one kind when given, since a time when given. */
+  decisions(projects: string[], o: { kind?: CardKind; since?: number; limit?: number } = {}): Card[] {
+    if (!projects.length) return [];
+    return (this.db
+      .prepare(`SELECT * FROM cards WHERE cto IS NOT NULL AND json_extract(cto, '$.verdict') IN ('decided', 'waits', 'note') AND project IN (${projects.map(() => "?").join(",")}) AND (? IS NULL OR kind = ?) AND json_extract(cto, '$.at') > ? ORDER BY json_extract(cto, '$.at') DESC, id DESC LIMIT ?`)
+      .all(...projects, o.kind ?? null, o.kind ?? null, o.since ?? 0, o.limit ?? 100) as Row[]).map(card);
+  }
+
+  /** The cards still pending, of one project: triage or the CTO reads each, or a restart left it there. */
+  pendingCards(project: string): Card[] {
+    return (this.db.prepare("SELECT * FROM cards WHERE status = 'pending' AND project = ? ORDER BY id").all(project) as Row[]).map(card);
   }
 
   // ---- what triage learns ----

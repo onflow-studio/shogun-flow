@@ -198,6 +198,8 @@ export interface MachineView {
   phone: MachinePhone;
   /** The digest's switch and times of day (`src/digest.ts`). */
   digest: { on: boolean; at: string };
+  /** The CTO (`src/core/cto.ts`): its switch for every project on the machine, and whether its day's decisions go to the phone. */
+  cto: { on: boolean; digest: boolean };
   /** Jarvis (`src/jarvis.ts`): its switch, whether it speaks up in a talk (`src/jarvis-alerts.ts`), the ElevenLabs agent it talks through, and whether the key is set. */
   jarvis: { on: boolean; interrupt: boolean; music: boolean; agentId: string | null; name: string | null; key: boolean };
   transcribe?: { available: boolean; model: string };

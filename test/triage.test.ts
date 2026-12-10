@@ -77,7 +77,7 @@ class FakePhone implements Notifier {
   cardOpened = async (card: Card) => void this.got.push({ kind: card.kind, question: card.question });
 }
 
-const TRIAGE_ROLE = parseRole("triage.md", "---\nname: triage\non: card\nmodel: claude-sonnet-5-5\n---\nTriage {{issue}}: {{card}}\n\nFEED {{feed}}\n\nMESSAGE {{message}}\n\nCHECKS {{checks}}\n\nANSWERS {{answers}}", "built-in");
+const TRIAGE_ROLE = parseRole("triage.md", "---\nname: triage\non: card\nmodel: claude-sonnet-5-5\n---\nTriage {{issue}}: {{card}}\n\nFEED {{feed}}\n\nMESSAGE {{message}}\n\nCHECKS {{checks}}\n\nREFS {{refs}}\n\nANSWERS {{answers}}", "built-in");
 
 let db: Db;
 let tracker: FakeTracker;
@@ -431,6 +431,7 @@ describe("triage on a card", () => {
     expect(prompts[0]).toContain("CI stays red on tripProposer.test.js");
     expect(prompts[0]).toContain("MESSAGE I built the weekly-review endpoint.");
     expect(prompts[0]).toContain("CHECKS (no pull request)");
+    expect(prompts[0]).toContain("REFS PR #34308: not read");
     expect(prompts[0]).toContain("ANSWERS (none yet)");
     answer(json({ verdict: "question", line: "#7: the weekly-review endpoint is built, but main's own tests are red so it can't merge. Fix main first, or merge anyway?", choices: ["fix main first", "merge anyway"], why: "main is red" }));
     await triaged(card.id);
@@ -560,6 +561,15 @@ describe("triage on a card", () => {
       tracker.mark = async (n: string, as: string) => void marks.push(`${n} ${as}`);
     });
     const because = "the endpoint reads the events table, which is not on main yet";
+
+    it("is told where each issue the card names stands, since its session may not reach the tracker", async () => {
+      tracker.issue = async (id: string) => (id === "8" ? { ...OTHER, closed: true, state: "Done", closedAt: Date.UTC(2026, 11, 9, 15) } : id === "9" ? { ...OTHER, id: "9", closed: false } : id === ISSUE.id ? ISSUE : null);
+      tracker.open = async () => [ISSUE, { ...OTHER, id: "9", openChildren: [ISSUE.id] }];
+      verdict = async () => json({ verdict: "note", line: "#7 waits for nothing" });
+      await blocked("#8 and #9 have to land first, should I stub them?");
+      await vi.waitFor(() => expect(prompts).toHaveLength(1));
+      expect(prompts[0]).toContain("REFS #8: Done (closed 2026-12-09), #9: parent of this issue, open");
+    });
 
     it("closes the pending card as dismissed, never open, and parks the issue on the work, with triage as the actor", async () => {
       verdict = async () => json({ verdict: "waits", line: "#7 needs #8's events table first", on: "#8", why: "the table comes from #8" });

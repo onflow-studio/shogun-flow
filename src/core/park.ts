@@ -160,6 +160,100 @@ export function waitOf(reason: string, own?: string): WorkRef | null {
   return MORE.test(why) || namesMore(why, ref, own) ? null : ref;
 }
 
+/** More work joined onto the wait a sentence opens with: `, #42`, ` and ENG-13`, `, and PR 44 to merge`. */
+const JOINED = new RegExp(`^(?:\\s*,\\s*(?:and\\s+)?|\\s+and\\s+)(${REF})${LANDS}`, "i");
+
+/**
+ * Every piece of the project's work a builder's `BLOCKED` sentence waits for, when waiting is all it says:
+ * `waits for ENG-12 and ENG-13`, `after #41, #42 and PR 44 merge`, then at most an explanation that asks
+ * nothing. Null when the sentence opens with no wait or also asks for something (`MORE`): that is a card.
+ */
+export function waitList(reason: string): Array<Exclude<WorkRef, { kind: "base" }>> | null {
+  const open = opening(reason);
+  if (!open) return null;
+  const refs = [open.ref];
+  let rest = open.rest;
+  for (let m = JOINED.exec(rest); m; m = JOINED.exec(rest)) {
+    const ref = workRef(m[1]!.replace(/^issue\s+/i, ""));
+    if (!ref || ref.kind === "base") break;
+    refs.push(ref);
+    rest = rest.slice(m[0].length);
+  }
+  rest = rest.replace(/^\s+(?:merge|land|close|are merged|are closed|have landed)\b/i, "");
+  if (rest !== "" && rest !== ".") {
+    const sep = WHY.exec(rest);
+    if (!sep || MORE.test(rest.slice(sep[0].length))) return null;
+  }
+  return refs;
+}
+
+/**
+ * Where a piece of work a run or a card names stands, as the tracker and the code host say: `done` (closed,
+ * or merged here), `open`, `own` (the run's own issue), `parent` (the open issue the run's issue is a
+ * sub-issue of: a container, never something to wait for), `unknown` when nothing could be read.
+ */
+export interface WorkState {
+  /** As shown: `#41`, `ENG-12`, `PR #41`. */
+  ref: string;
+  is: "done" | "open" | "own" | "parent" | "unknown";
+  /** The tracker's own word for its state (`Done`, `In Progress`), where it has one. */
+  state?: string;
+  /** When it closed, when the tracker says. */
+  closedAt?: number | null;
+}
+
+/** Whether nothing named is left to wait for: every one is done, the run's own issue or its parent, and something was named. */
+export function waitOver(states: WorkState[]): boolean {
+  return states.length > 0 && states.every((s) => s.is !== "open" && s.is !== "unknown") && states.some((s) => s.is !== "own");
+}
+
+/** `ENG-12 is done`, `ENG-12 and ENG-14 are done; ENG-13 is only the parent of this issue, not work to wait for`. */
+export function overWords(states: WorkState[]): string {
+  const list = (refs: string[]) => (refs.length <= 1 ? (refs[0] ?? "") : `${refs.slice(0, -1).join(", ")} and ${refs.at(-1)}`);
+  const done = states.filter((s) => s.is === "done").map((s) => s.ref);
+  const parents = states.filter((s) => s.is === "parent").map((s) => s.ref);
+  return [...(done.length ? [`${list(done)} ${done.length === 1 ? "is" : "are"} done`] : []), ...(parents.length ? [`${list(parents)} ${parents.length === 1 ? "is only the parent" : "are only parents"} of this issue, not work to wait for`] : [])].join("; ");
+}
+
+/** What a builder that ended `BLOCKED` on work already done is told, as the owner would: the wait is over, build. */
+export function overText(states: WorkState[], base: string): string {
+  return `${overWords(states)}: build on ${base} now. Bring ${base} into your branch (git fetch origin, then merge origin/${base}), finish the issue, and end with READY PR <number>. If something else still holds you, end with BLOCKED: <one sentence> again.`;
+}
+
+/** How many pieces of work a card's states are read for. */
+export const REFS_MAX = 6;
+
+/** The work a text names (`#42`, `ENG-12`, `PR 42`), each once, in order, at most `REFS_MAX`: what a card's states are read for. */
+export function refsIn(text: string): Array<Exclude<WorkRef, { kind: "base" }>> {
+  const seen = new Set<string>();
+  const out: Array<Exclude<WorkRef, { kind: "base" }>> = [];
+  for (const m of text.matchAll(NAMED)) {
+    const ref = workRef(m[0].replace(/^issue\s*/i, ""));
+    if (!ref || ref.kind === "base") continue;
+    const key = ref.kind === "pr" ? `pr ${ref.pr}` : ref.id;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(ref);
+    if (out.length === REFS_MAX) break;
+  }
+  return out;
+}
+
+/**
+ * The states as one line, for triage's `{{refs}}`, whose session cannot reach every tracker:
+ * `ENG-12: Done (closed 2026-12-09), ENG-13: parent of this issue, open, #41: not read`.
+ */
+export function refsLine(states: WorkState[]): string {
+  if (!states.length) return "(the card names no other issue or pull request)";
+  const day = (ts: number) => new Date(ts).toISOString().slice(0, 10);
+  return states
+    .map((s) => {
+      const word = s.is === "done" ? `${s.state ?? "done"}${s.closedAt ? ` (closed ${day(s.closedAt)})` : s.state ? " (closed)" : ""}` : s.is === "parent" ? "parent of this issue, open" : s.is === "own" ? "this run's own issue" : s.is === "open" ? `${s.state ? `${s.state}, ` : ""}open` : "not read";
+      return `${s.ref}: ${word}`;
+    })
+    .join(", ");
+}
+
 /**
  * The owner's words as a probe: `wait until 2026-10-20` (a date, local midnight; `wait until 3 days`
  * or `wait 3 days` counts from now), `wait for https://…` (answers 200), `wait for pkg@1.2.3` (on

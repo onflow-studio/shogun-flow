@@ -6,20 +6,24 @@ export type Mode = "dry" | "live";
 
 /** What the machine is doing right now. Measured outside, so the plan stays pure. */
 export interface Machine {
-  /** The 1-minute load average divided by the number of cores. */
+  /** The 1-minute load average divided by the number of cores: every thread that waits to run, whatever its priority. It holds the starts only without `cpuBusy`. */
   loadPerCore: number;
+  /** The share of CPU time in use over the last minute, 0 to 1; null or absent where the CPU's times cannot be read. */
+  cpuBusy?: number | null;
   /** Free memory as a share of the total, 0 to 1. */
   freeMemory: number;
 }
 
 export interface MachineLimits {
-  /** New starts are held above this load per core. */
+  /** New starts are held above this share of the CPU in use, 0 to 1; `MACHINE_LIMITS`'s when left out. */
+  maxCpuBusy?: number;
+  /** New starts are held above this load per core, where the CPU's share cannot be read. */
   maxLoadPerCore: number;
   /** New starts are held below this share of free memory, 0 to 1. */
   minFreeMemory: number;
 }
 
-export const MACHINE_LIMITS: MachineLimits = { maxLoadPerCore: 2, minFreeMemory: 0.1 };
+export const MACHINE_LIMITS: Required<MachineLimits> = { maxCpuBusy: 0.85, maxLoadPerCore: 2, minFreeMemory: 0.1 };
 
 export interface DispatchInput {
   mode: Mode;
@@ -92,9 +96,16 @@ export interface DispatchPlan {
 const short = (n: number): string => String(Number(n.toFixed(2)));
 const percent = (share: number): string => `${Math.round(share * 100)}%`;
 
-/** Why new starts are held on this machine, or null when it has room. */
+/**
+ * Why new starts are held on this machine, or null when it has room. The CPU's busy share decides
+ * where it is measured: the load average counts every thread that waits to run, background ones
+ * queued on a few slow cores among them, and reads high on a machine that is mostly idle.
+ */
 export function heldReason(machine: Machine, limits: MachineLimits = MACHINE_LIMITS): string | null {
-  if (machine.loadPerCore > limits.maxLoadPerCore) return `held: load ${short(machine.loadPerCore)} per core (limit ${short(limits.maxLoadPerCore)})`;
+  const maxCpuBusy = limits.maxCpuBusy ?? MACHINE_LIMITS.maxCpuBusy;
+  if (machine.cpuBusy != null) {
+    if (machine.cpuBusy > maxCpuBusy) return `held: CPU ${percent(machine.cpuBusy)} busy (limit ${percent(maxCpuBusy)})`;
+  } else if (machine.loadPerCore > limits.maxLoadPerCore) return `held: load ${short(machine.loadPerCore)} per core (limit ${short(limits.maxLoadPerCore)})`;
   if (machine.freeMemory < limits.minFreeMemory) return `held: ${percent(machine.freeMemory)} memory free (limit ${percent(limits.minFreeMemory)})`;
   return null;
 }

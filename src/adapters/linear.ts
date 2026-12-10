@@ -56,6 +56,8 @@ interface LinearIssue {
   estimate?: number | null;
   team?: { key: string };
   state?: { type: string; name?: string };
+  completedAt?: string | null;
+  canceledAt?: string | null;
 }
 
 /** An issue as `open()` reads it: what blocks it, and its sub-issues, with whether each is still open. */
@@ -400,7 +402,7 @@ export class LinearTracker implements Tracker {
 
   /** Null only when Linear says there is no such issue; a refused key or an outage reaches the caller. */
   private async find(id: string): Promise<LinearIssue | null> {
-    const d = await this.gql<{ issue: LinearIssue | null }>(`query Issue($id: String!) { issue(id: $id) { ${ISSUE} team { key } state { type name } } }`, { id }).catch((e: Error) => {
+    const d = await this.gql<{ issue: LinearIssue | null }>(`query Issue($id: String!) { issue(id: $id) { ${ISSUE} team { key } state { type name } completedAt canceledAt } }`, { id }).catch((e: Error) => {
       if (/entity not found/i.test(e.message)) return null;
       throw e;
     });
@@ -409,7 +411,9 @@ export class LinearTracker implements Tracker {
 
   async issue(id: string): Promise<Issue | null> {
     const found = await this.find(id);
-    return found ? { ...toIssue(found), ...(found.state ? { closed: !isOpen(found.state), ...(found.state.name ? { state: found.state.name } : {}) } : {}) } : null;
+    if (!found) return null;
+    const at = found.completedAt ?? found.canceledAt;
+    return { ...toIssue(found), ...(found.state ? { closed: !isOpen(found.state), ...(found.state.name ? { state: found.state.name } : {}), ...(!isOpen(found.state) && at ? { closedAt: Date.parse(at) } : {}) } : {}) };
   }
 
   /**

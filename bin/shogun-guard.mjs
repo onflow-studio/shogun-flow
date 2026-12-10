@@ -205,7 +205,8 @@ const WILDCARDS = "wildcards bash would expand (*, ?, […]) in a gh or git comm
 /**
  * Why a `gh` command is refused, or null. gh goes by an allowlist (`GH_MAY_RUN`), and within it:
  * shogun-flow's own labels, a pull request's base, another run's pull request, another repository,
- * a workflow run on another branch. `runBranch`: the branch a workflow run ran on, by its id.
+ * a workflow run on another branch. `pr`: the number of the pull request the run was started on, when
+ * it was (`SHOGUN_PR`): its own to close by number too. `runBranch`: the branch a workflow run ran on, by its id.
  * `live`: the line's expansions the shell fills in (`liveExpansions`). `submodule`: the path of the
  * submodule the session is in, whose repository is then `project`; one not on GitHub has none, and
  * gh does nothing there, since an empty project is any repository to `ownRepository`.
@@ -213,7 +214,7 @@ const WILDCARDS = "wildcards bash would expand (*, ?, […]) in a gh or git comm
 /** The pr and issue verbs that write to the repository. */
 const GH_WRITES = new Set(["create", "comment", "edit", "close", "reopen", "ready", "review"]);
 
-function ghRefusal(words, { labels = LABELS, branch = "", project = "", runBranch, live = {}, submodule = "" } = {}) {
+function ghRefusal(words, { labels = LABELS, branch = "", pr = "", project = "", runBranch, live = {}, submodule = "" } = {}) {
   const gh = ghArgs(words);
   if (!gh) return null;
   if (submodule && !project) return "gh works in a submodule on GitHub only";
@@ -267,7 +268,9 @@ function ghRefusal(words, { labels = LABELS, branch = "", project = "", runBranc
   }
   if (group === "pr" && verb === "close") {
     const target = positionals(args, new Set(["-c", "--comment", "-R", "--repo"]))[0];
-    if (target && target !== branch) return "closing another run's pull request is refused; gh pr close with no number closes your own";
+    // Its own by its branch, or by the number (or address) of the pull request the run was started on (`pr`, a ci-fixer's).
+    const own = target === branch || (!!pr && !submodule && (target === pr || target === `https://github.com/${project}/pull/${pr}`));
+    if (target && !own) return "closing another run's pull request is refused; gh pr close with no number closes your own";
   }
   if (group === "pr" && verb === "create") {
     const repo = flagValues(args, ["--repo", "-R"])[0] ?? globalRepo;
@@ -1379,7 +1382,7 @@ function cdSubmodule(command, worktree, cwd) {
  * which has `shogun-issue` (`SHOGUN_ISSUES`), held to `issueRefusal` with `issueNames`, the file names it reads no body from.
  */
 export function refusal(line, options = {}, depth = 0) {
-  const { baseBranch = "", readOnly = false, envFile = "", branch = "", daemonFile = "", port = 0, labels = LABELS, project = "", cwd = "", worktree = cwd, tmp = process.env.TMPDIR ?? "", remotes, ownRepo, otherRepo = "", submodule = "", signing = false, runBranch, issues = false, issueNames = [] } = options;
+  const { baseBranch = "", readOnly = false, envFile = "", branch = "", pr = "", daemonFile = "", port = 0, labels = LABELS, project = "", cwd = "", worktree = cwd, tmp = process.env.TMPDIR ?? "", remotes, ownRepo, otherRepo = "", submodule = "", signing = false, runBranch, issues = false, issueNames = [] } = options;
   // env -S takes a whole command line as one word: unwrap it, so every check reads what it runs.
   const command = withAliases(line).replace(/\benv((?:\s+-[^\sS-][^\s]*|\s+--(?!split-string)[^\s]+)*)\s+(?:-S\s*|--split-string(?:=|\s+))(?:'([^']*)'|"([^"]*)"|(\S+))/g, (_, opts, a, b, c) => `env${opts ?? ""} ${a ?? b ?? c}`);
   // Every rule reads the command's words as bash reads them; the text as written is read too.
@@ -1407,7 +1410,7 @@ export function refusal(line, options = {}, depth = 0) {
   // After a cd on the same line, a relative path no longer resolves against `cwd`.
   const moved = lines.some((words) => ["cd", "pushd"].includes(program(words).name));
   for (const words of lines) {
-    const why = pushRefusal(words, baseBranch, branch, submodule) ?? ghRefusal(words, { labels, branch, project, runBranch, live, submodule }) ?? gitRefusal(words) ?? linkRefusal(words, { cwd, worktree, moved });
+    const why = pushRefusal(words, baseBranch, branch, submodule) ?? ghRefusal(words, { labels, branch, pr, project, runBranch, live, submodule }) ?? gitRefusal(words) ?? linkRefusal(words, { cwd, worktree, moved });
     if (why) return why;
   }
   return outsideRefusal(command, { cwd, tmp, remotes, ownRepo, otherRepo }) ?? (signing ? signingRefusal(command) : null) ?? (issues ? issueRefusal(command, worktree, tmp, { cwd, names: issueNames }) : null);
@@ -1871,7 +1874,7 @@ if (direct) {
       const namesAt = process.argv.indexOf("--names");
       const names = namesAt > 0 ? JSON.parse(process.argv[namesAt + 1] ?? "[]") : [];
       const issues = env.SHOGUN_ISSUES === "1" && env.SHOGUN_HR !== "1" && env.SHOGUN_NO_COMMANDS !== "1";
-      const options = { baseBranch: env.SHOGUN_BASE_BRANCH, readOnly: env.SHOGUN_READ_ONLY === "1", envFile: env.SHOGUN_ENV_FILE, branch: env.SHOGUN_BRANCH, daemonFile: env.SHOGUN_PORT_FILE, port, labels: env.SHOGUN_LABELS ? env.SHOGUN_LABELS.split(",") : LABELS, cwd, worktree, signing, issues, issueNames: names, ...here };
+      const options = { baseBranch: env.SHOGUN_BASE_BRANCH, readOnly: env.SHOGUN_READ_ONLY === "1", envFile: env.SHOGUN_ENV_FILE, branch: env.SHOGUN_BRANCH, pr: /^\d+$/.test(env.SHOGUN_PR ?? "") ? env.SHOGUN_PR : "", daemonFile: env.SHOGUN_PORT_FILE, port, labels: env.SHOGUN_LABELS ? env.SHOGUN_LABELS.split(",") : LABELS, cwd, worktree, signing, issues, issueNames: names, ...here };
       // `--commit <json>`: a Codex session, whose sandbox closes the signing key, what a commit hook writes
       // outside the worktree, and git's login and `~/.ssh` for a push. A vetted git commit or push alone on its
       // line runs here, outside it, as Claude Code runs one; the json is what git is set to for it (`hooksPinned`: its hooks, `GIT_SAFE`).

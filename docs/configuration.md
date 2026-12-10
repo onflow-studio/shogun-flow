@@ -15,7 +15,7 @@ API keys and the ntfy topic are secrets: `LINEAR_API_KEY`, `SHOGUN_NTFY_TOPIC`, 
   "agent": { "kind": "claude", "model": null, "permissions": "auto", "localStack": false },
   "workspace": { "baseBranch": null },
   "codeHost": { "deployWorkflow": null, "deployStatus": null },
-  "dispatch": { "maxAgents": 3, "intervalSec": 60, "maxLoadPerCore": 2, "minFreeMemory": 0.1, "keepRunsDays": 30, "pull": null, "lanes": [] },
+  "dispatch": { "maxAgents": 3, "intervalSec": 60, "maxCpuBusy": 0.85, "maxLoadPerCore": 2, "minFreeMemory": 0.1, "testWorkers": null, "keepRunsDays": 30, "pull": null, "lanes": [] },
   "roles": { "review": true, "ciFixer": true, "plan": true, "off": [] },
   "notify": { "ntfy": { "enabled": true } },
   "merge": { "auto": false, "method": "squash", "allowSetup": [] },
@@ -37,7 +37,9 @@ The next list keeps the queue fed. An open issue labelled `next` (`tracker.nextL
 
 Serial lanes (`dispatch.lanes`, say `[{ "name": "db", "paths": ["packages/db/migrations/*"] }]`) keep pull requests that would conflict every time, two migrations or two edits of one generated file, from being open at once. A lane is held while an open pull request touches one of its paths, or while a builder works on an issue whose plan names it (`lane: db` on a line of its own; the planner writes it when the plan touches the lane's paths, and `{{lanes}}` tells it which). An issue in a held lane waits, "waits for the db lane (#41)", the lane's pull request merges first in the merge line, and a builder in a lane is told what it merges after. Patterns are from the repository's root: `*` matches within one segment, `**` across them, a bare file name matches it anywhere.
 
-While the machine is busy, nothing new starts: above `maxLoadPerCore` (the 1-minute load average per core) or below `minFreeMemory` (free memory as a share of the total), the queue shows why each issue waits. Sessions that already run are never touched.
+While the machine is busy, nothing new starts: above `maxCpuBusy` (the share of the CPU in use, averaged over the last minute; `1` never holds) or below `minFreeMemory` (free memory as a share of the total; on macOS the kernel's own figure, what `memory_pressure` prints), the queue shows why each issue waits (`held: CPU 92% busy (limit 85%)`). Sessions that already run are never touched. The load average is not what decides: it counts every thread that waits to run, background ones among them, and reads high on a machine with most of its cores idle. `maxLoadPerCore` (the 1-minute load average per core) holds the starts only where the CPU's times cannot be read; Status still graphs it.
+
+Every agent's test runs share the cores. A test runner sizes its pool to the machine, so several agents testing at once would each take every core. Each run's session starts with `VITEST_MAX_WORKERS` and `TURBO_CONCURRENCY` set to its share: the machine's cores (on Apple silicon the performance cores) divided by the machine's cap of agents, never under 2. `dispatch.testWorkers` names another number, and `0` sets neither variable. A value your shell, the environment file or a granted secret already sets is kept.
 
 GitHub is asked no more than it has to be, with no setting for it. `dispatch.intervalSec` is how often a project with work is looked at; a GitHub repository with nothing ready, nothing to plan and no run is read less and less often, five minutes apart at most, and at its usual pace again as soon as a run works on it, you open its page or queue something, or an agent reports. When GitHub says the login's rate limit is reached (HTTP 403 or 429, the secondary limits too), every `gh` call of every project on that host is paused until the limit resets; when GitHub cannot be reached, the calls are tried again after 30 seconds, then a minute, doubling up to five minutes. Either way the log and Activity say it once when it starts (`github.paused`) and once when it ends (`github.resumed`), and a click that needs GitHub meanwhile is refused with that reason.
 
@@ -143,6 +145,14 @@ SHOGUN_NTFY_TOPIC=<your topic> npx shogun-flow
 ```
 
 The topic is a secret (anyone who knows it can read the messages), so it is never written to the config file (see Secrets). Without it, nothing is sent, and `shogun-flow doctor` says how to turn it on. What is sent: a permission, and a card triage read and turned into a question for you (an agent's question, a blocked or failed run, with a high priority for the last two); with triage off or failed, the cards a run waits on as before: a question, a permission, a session held on a prompt, a blocked or failed run. Never a session that is only waiting for input (an idle card: the daemon resumes or stops it itself), never a card triage handled or noted, never a report of a finished pull request, never your own task. A message holds the issue's title, the card's question and its lettered choices, never a screen or a diff. You still answer in the inbox. The machine's settings also hold the server (your own ntfy server, kept in `~/.shogun/config.json` as `phone.server`) and turn the phone off for every project (`phone.on`). A project only turns its own cards on or off: `notify.ntfy.enabled`, the one line in its phone settings and on its setup's last step.
+
+## CTO
+
+Off by default. `cto.on` in `~/.shogun/config.json` (or the switch on the board's Machine page, `#/machine`) turns on a second reader above triage for every project on the machine: it decides the routine cards for you and brings you only what is yours. `cto.digest` (on by default) sends the day's decisions to the phone once a day, whether or not the digest below is on. A project opts out by turning its `cto` role off (`roles.off`). What it may and may never decide, and how to overrule it, is in [roles](roles.md#cto).
+
+```json
+{ "cto": { "on": true, "digest": true } }
+```
 
 ## Digest
 

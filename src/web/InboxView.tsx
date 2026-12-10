@@ -13,6 +13,7 @@ import { answering, type Failure, isLeaving, useAnswering } from "./answering.ts
 import { type BoardCard, issueRef, post, scoped } from "./api.ts";
 import { pressChoice } from "./arm.ts";
 import { projectHue, shortProject, splitArea } from "./cards.tsx";
+import { Decided } from "./Decided.tsx";
 import { factKey, type MergeFact, useMergeFacts } from "./Inbox.tsx";
 import { agentText, askOf, inSections, isHumanTask, kindLabel, matches, shortAge, shownLabels, sourceName, writer } from "./inboxView.ts";
 import { fetchCard, type IssueCardData, IssueRef, withRefs } from "./IssueHover.tsx";
@@ -524,6 +525,7 @@ export function InboxView({ project, projects, overview, state, id, search, tick
   }, [id]);
   const [mergeArmed, setMergeArmed] = useState(false);
   const [choiceArmed, setChoiceArmed] = useState<number | null>(null);
+  const decidedFold = useFold("inbox-decided");
   // The secrets a grant still needs typed, for the card that asked; never their values.
   const [needs, setNeeds] = useState<{ card: number; names: string[] } | null>(null);
   // "Always allow for this project": off by default, never remembered from one card to the next.
@@ -660,6 +662,7 @@ export function InboxView({ project, projects, overview, state, id, search, tick
           )}
         </div>
         <Aside cards={snoozed} named={named} query={search.query} />
+        {!isTask && <Decided project={project} named={named} query={search.query} tick={tick} openId={id ? Number(id) : null} fold={decidedFold} onError={onError} />}
       </section>
       <section className="ix-detail" data-inbox-detail>
         {item ? (

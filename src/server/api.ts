@@ -32,11 +32,12 @@ import { placesOf, type DispatchPlan, type Machine, type MachineLimits, type Mod
 import { checkRole, HR_PREFIX, lineDiff, OWNERS_SETTINGS, ownersRole, ownersSettings, PM_PREFIX, settingPatch, type Chat, type HrChat, type PmChat } from "../core/hr.ts";
 import type { RuleProposal } from "../core/learn.ts";
 import { isOn, parseRole, rolesAt, triggerText, type Role } from "../core/roles.ts";
+import { decisionsView } from "../core/cto.ts";
 import { DEPLOY_WINDOW_MS, liveMedian, shipWords } from "../core/deploys.ts";
 import { BLOCKED_CHOICES, ISSUE_LIST_MAX, type MergeItem, type RunManager } from "../core/runs.ts";
 import { endingOf, issueRef } from "../core/outcome.ts";
 import { LIVE, MERGE_QUEUED, noAnswer, type Card, type CodeHost, type Issue, type Run as RunRow, type Sessions, type Tracker } from "../core/types.ts";
-import { addProject, aliveDaemon, balanceOf, homeDir, homePaths, HomeConfigSchema, type HomeConfig, loginFolders, reorderProjects } from "../home.ts";
+import { addProject, aliveDaemon, balanceOf, ctoOf, homeDir, homePaths, HomeConfigSchema, type HomeConfig, loginFolders, reorderProjects } from "../home.ts";
 import { tailLog } from "../log.ts";
 import { teamName } from "../teams.ts";
 import { slugHash } from "../hues.ts";
@@ -276,6 +277,8 @@ export function makeApi(d: ApiDeps): Hono {
     if (!run || run.project !== p.project) throw new NotFound("not found");
     return run;
   };
+  /** How many decisions the board lists. */
+  const DECISIONS_SHOWN = 100;
   const cardOf = (p: Served, id: string): Card => {
     const card = db.getCard(Number(id));
     if (!card || card.project !== p.project) throw new NotFound("not found");
@@ -497,6 +500,13 @@ export function makeApi(d: ApiDeps): Hono {
     });
   };
   app.get("/api/inbox", (c) => c.json({ cards: inbox(), snoozed: snoozed() }));
+
+  /** Decided for you: what the CTO decided in the owner's place, newest first, over every served project or `?project=` alone. */
+  app.get("/api/decisions", (c) => {
+    const only = c.req.query("project");
+    const all = d.projects().filter((p) => !only || p.project === only).flatMap((p) => p.runs.decisions(DECISIONS_SHOWN));
+    return c.json({ on: ctoOf(d.home()).on, decisions: decisionsView(all).slice(0, DECISIONS_SHOWN) });
+  });
 
   /** The open cards Home's sentence and a project's pulse count: every one but the owner's own tasks, which no agent waits on and which never make a project stalled or quiet. */
   const needsOf = (project: string) => db.openCards(undefined, project).filter((card) => card.kind !== "task").length;
@@ -1288,6 +1298,24 @@ export function makeApi(d: ApiDeps): Hono {
   });
 
   /** The owner snoozes a card: out of the inbox, the counts and the phone for four hours, then back as new. */
+  /**
+   * The owner overrules a decision the CTO made for them (`RunManager.overrule`): their own answer, one of the card's
+   * choices by index or a few words. `late` says plainly when nothing could be changed any more.
+   */
+  app.post("/api/p/:project/cards/:id/overrule", async (c) => {
+    const p = served(c);
+    const card = cardOf(p, c.req.param("id"));
+    const body = z.object({ option: z.number().int().min(0).optional(), text: z.string().trim().min(1).max(2000).optional() }).parse(await c.req.json().catch(() => ({})));
+    let result: { sent: boolean; late: string | null };
+    try {
+      result = await p.runs.overrule(card.id, body);
+    } catch (e) {
+      throw new FieldError("text", (e as Error).message);
+    }
+    d.changed();
+    return c.json({ ...result, decision: decisionsView(p.runs.decisions().filter((x) => x.id === card.id))[0] ?? null });
+  });
+
   app.post("/api/p/:project/cards/:id/snooze", (c) => {
     const p = served(c);
     const card = cardOf(p, c.req.param("id"));
@@ -1886,7 +1914,7 @@ export function makeApi(d: ApiDeps): Hono {
   };
   const machineView = async () => {
     const home = d.home();
-    return { home: { maxAgents: home.maxAgents, port: home.port }, defaults: { maxAgents: HomeConfigSchema.parse({}).maxAgents, server: HomeConfigSchema.parse({}).phone.server, digestAt: DIGEST_AT }, phone: machinePhone().view, digest: home.digest, jarvis: { on: home.jarvis.on, interrupt: home.jarvis.interrupt !== false, music: home.jarvis.music !== false, agentId: home.jarvis.agentId ?? null, name: home.jarvis.name ?? null, key: !!d.secrets.get("ELEVENLABS_API_KEY") }, transcribe: { available: !!d.secrets.get("OPENAI_API_KEY"), model: home.transcribe?.model ?? "gpt-4o-transcribe" }, accounts: accountsView(), accountsDir: join(d.homeDir ?? homeDir(), "accounts"), folders: folders(), loops: d.loops?.() ?? [], worktrees: await worktreesLeft(), remote: remoteView() };
+    return { home: { maxAgents: home.maxAgents, port: home.port }, defaults: { maxAgents: HomeConfigSchema.parse({}).maxAgents, server: HomeConfigSchema.parse({}).phone.server, digestAt: DIGEST_AT }, phone: machinePhone().view, digest: home.digest, cto: ctoOf(home), jarvis: { on: home.jarvis.on, interrupt: home.jarvis.interrupt !== false, music: home.jarvis.music !== false, agentId: home.jarvis.agentId ?? null, name: home.jarvis.name ?? null, key: !!d.secrets.get("ELEVENLABS_API_KEY") }, transcribe: { available: !!d.secrets.get("OPENAI_API_KEY"), model: home.transcribe?.model ?? "gpt-4o-transcribe" }, accounts: accountsView(), accountsDir: join(d.homeDir ?? homeDir(), "accounts"), folders: folders(), loops: d.loops?.() ?? [], worktrees: await worktreesLeft(), remote: remoteView() };
   };
   /** Remote access as the Machine page shows it: the settings, the last use, the line, and the instructions for each way of serving the board. */
   const remoteView = () => {
@@ -2020,7 +2048,7 @@ export function makeApi(d: ApiDeps): Hono {
 
   app.post("/api/machine", async (c) => {
     const body = z
-      .object({ maxAgents: z.number().int().min(1).max(50), phone: z.object({ on: z.boolean(), server: z.string().trim() }).partial(), digest: z.object({ on: z.boolean(), at: z.string().trim() }).partial(), jarvis: z.object({ on: z.boolean(), interrupt: z.boolean(), music: z.boolean(), name: z.string().trim().max(40, "40 characters at most") }).partial() })
+      .object({ maxAgents: z.number().int().min(1).max(50), phone: z.object({ on: z.boolean(), server: z.string().trim() }).partial(), digest: z.object({ on: z.boolean(), at: z.string().trim() }).partial(), cto: z.object({ on: z.boolean(), digest: z.boolean() }).partial(), jarvis: z.object({ on: z.boolean(), interrupt: z.boolean(), music: z.boolean(), name: z.string().trim().max(40, "40 characters at most") }).partial() })
       .partial()
       .parse(await c.req.json());
     const home = d.home();
@@ -2034,7 +2062,7 @@ export function makeApi(d: ApiDeps): Hono {
     const { name, ...jarvisOn } = body.jarvis ?? {};
     // An empty name is none: Jarvis names no one.
     const jarvis = { ...home.jarvis, ...jarvisOn, ...(name === undefined ? {} : { name: name || undefined }) };
-    const parsed = HomeConfigSchema.safeParse({ ...home, ...(body.maxAgents !== undefined ? { maxAgents: body.maxAgents } : {}), phone, digest, jarvis });
+    const parsed = HomeConfigSchema.safeParse({ ...home, ...(body.maxAgents !== undefined ? { maxAgents: body.maxAgents } : {}), phone, digest, cto: { ...ctoOf(home), ...body.cto }, jarvis });
     // The cap and the digest are checked above: only the server can be wrong here.
     if (!parsed.success) throw new FieldError("phone.server", "a url, http or https");
     const next = parsed.data;
@@ -2045,6 +2073,8 @@ export function makeApi(d: ApiDeps): Hono {
     if (next.phone.server !== home.phone.server) said.push(`the phone's server ${next.phone.server}`);
     if (next.digest.on !== home.digest.on) said.push(`the digest ${next.digest.on ? "on" : "off"}`);
     if (next.digest.at !== home.digest.at) said.push(`the digest at ${next.digest.at}`);
+    if (ctoOf(next).on !== ctoOf(home).on) said.push(`the CTO ${ctoOf(next).on ? "on: it decides the routine cards for you" : "off"}`);
+    if (ctoOf(next).digest !== ctoOf(home).digest) said.push(`the CTO's daily list of decisions ${ctoOf(next).digest ? "on" : "off"}`);
     if (next.jarvis.on !== home.jarvis.on) said.push(`Jarvis ${next.jarvis.on ? "on" : "off"}`);
     if ((next.jarvis.interrupt !== false) !== (home.jarvis.interrupt !== false)) said.push(`Jarvis ${next.jarvis.interrupt !== false ? "speaks up" : "stays quiet"} in a talk when something needs you`);
     if ((next.jarvis.music !== false) !== (home.jarvis.music !== false)) said.push(`Radio Flow ${next.jarvis.music !== false ? "pauses" : "keeps playing"} while you talk to Jarvis`);

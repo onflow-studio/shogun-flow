@@ -457,6 +457,32 @@ export function RemotePanel({ remote, onChanged, onError }: { remote: RemoteView
   );
 }
 
+/** What the CTO's switch says it will and will never decide, in one sentence (docs/roles.md says the same). */
+export const CTO_SENTENCE =
+  "decides the routine cards for you on every project (an agent's question, a blocked or failed run, a plan to build, a hand-over to send back, a blocker nobody queued, checks to run again), and never a secret, production, money, deleting data, a merge, what agents may do or an issue's scope";
+
+/**
+ * The CTO: a second reader above triage for every project on the machine. Off until turned on; a
+ * project opts out by turning the `cto` role off on its Team page.
+ */
+export function CtoPanel({ view, onChanged, onError }: { view: MachineView; onChanged(v: MachineView): void; onError(e: string): void }) {
+  const save = (patch: { on?: boolean; digest?: boolean }) => {
+    post<MachineView>("/api/machine", { cto: patch })
+      .then(onChanged)
+      .catch((e: Error) => onError(e.message));
+  };
+  return (
+    <Panel id="cto" title="CTO" about="a second reader above triage: each decision is listed under Decided for you in the Inbox, with why, and you can overrule it">
+      <Line label="cto" hint={<>{CTO_SENTENCE} <Def value="off" /></>}>
+        <OnOff label="cto" on={view.cto.on} onChange={(on) => save({ on })} />
+      </Line>
+      <Line label="daily list" hint={<>once a day, the decisions made for you, on the phone when it is on; sent whether or not the digest is <Def value="on" /></>}>
+        <OnOff label="the CTO's daily list" on={view.cto.digest} onChange={(digest) => save({ digest })} />
+      </Line>
+    </Panel>
+  );
+}
+
 /**
  * The digest: twice a day (or whenever the owner says), what shipped, what is stuck and what waits,
  * over every project, on Home and on the phone. Off until turned on; the times are a role's `at`.
@@ -611,6 +637,7 @@ export function Machine({ onError, overview = null, onTeam }: { onError(e: strin
         {view && <WorktreesPanel worktrees={view.worktrees} onChanged={(worktrees) => setView({ ...view, worktrees })} onError={onError} />}
         {view && <RemotePanel remote={view.remote} onChanged={setView} onError={onError} />}
         {view && <DigestPanel view={view} onChanged={setView} onError={onError} />}
+        {view && <CtoPanel view={view} onChanged={setView} onError={onError} />}
         {view && <JarvisPanel view={view} onChanged={setView} onError={onError} />}
         <Panel title="This machine" about="what every project on this machine shares">
           <DaemonLine overview={overview} />

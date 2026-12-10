@@ -9,7 +9,7 @@ import { AGENT_KINDS, type AgentKind, agentsInUse, makeAgents } from "../adapter
 import { agentKinds, baseAgent } from "../core/auto.ts";
 import { type ClaudeAgent, ownerScript, sandboxFingerprint } from "../adapters/claude.ts";
 import { onPath, shq } from "../adapters/exec.ts";
-import { machineGauge } from "../adapters/machine.ts";
+import { machineGauge, workCores } from "../adapters/machine.ts";
 import { Phone, phoneConfig } from "../adapters/ntfy.ts";
 import { Tmux } from "../adapters/tmux.ts";
 import { makeCodeHost, makeTracker } from "../adapters/trackers.ts";
@@ -28,17 +28,18 @@ import { emptyPlan, heldReason, partsOn, placesOf, planDispatch, shareCap, unser
 import { type Account, type AccountState, accountViews, anyOpen, atCap, dispatchPool, headroomOf, nextReset, readSamples, readUsage, reported, samplesKey, used5Of, used7Of, usageChanged, usageKey, withSample } from "../core/accounts.ts";
 import { bedrockSpend } from "../core/bedrock.ts";
 import { SAMPLE_MS, sampleOf } from "../core/metrics.ts";
+import { workerCap, workerEnv } from "../core/workers.ts";
 import { pullDecision, pullTarget, rankNext, type PullInput } from "../core/pull.ts";
 import { skipLabel } from "../core/dispatcher.ts";
 import type { Agent, Issue } from "../core/types.ts";
 import { auditIssues, issueFlags, newIssue } from "../audit.ts";
 import { pmBrief } from "../whatsnext.ts";
-import { DIGEST_AT_SETTING, DIGEST_SLOT_SETTING, DIGEST_WINDOW_MS, digestDue, digestEventText, type DigestStall, digestText, digestView } from "../digest.ts";
+import { DECISIONS_AT_SETTING, DECISIONS_SLOT_SETTING, DECISIONS_WINDOW_MS, decisionLines, decisionsDue, DIGEST_AT_SETTING, DIGEST_SLOT_SETTING, DIGEST_WINDOW_MS, digestDue, digestEventText, type DigestLine, type DigestStall, digestText, digestView } from "../digest.ts";
 import { limitLine, limitsByAgent, type LimitState } from "../core/limit.ts";
 import { issueRef } from "../core/outcome.ts";
 import { loadRoles, rolesAt } from "../core/roles.ts";
 import { RunManager } from "../core/runs.ts";
-import { aliveDaemon, balanceOf, homePaths, loadHome, saveHome } from "../home.ts";
+import { aliveDaemon, balanceOf, ctoOf, homePaths, loadHome, saveHome } from "../home.ts";
 import { freeHue, slugHash } from "../hues.ts";
 import { envFileLaunch, envFilePath } from "../envfile.ts";
 import { projectGrants } from "../grants.ts";
@@ -170,6 +171,7 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
   const agents = makeAgents();
   const node = shq(process.execPath);
   const gauge = await machineGauge();
+  const cores = await workCores();
   const startedAt = Date.now();
   /** The port the board listens on once it does, the configured one before: no run's range of ports may hold it (`portRange`). */
   let boardPort: number | null = null;
@@ -204,7 +206,7 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
   };
   let problems: Array<{ repo: string; error: string }> = [];
   const mode = (project: string): Mode => (db.setting(`${project}:mode`) === "live" ? "live" : "dry");
-  const limits = (p: Served) => ({ maxLoadPerCore: p.config.dispatch.maxLoadPerCore, minFreeMemory: p.config.dispatch.minFreeMemory });
+  const limits = (p: Served) => ({ maxCpuBusy: p.config.dispatch.maxCpuBusy, maxLoadPerCore: p.config.dispatch.maxLoadPerCore, minFreeMemory: p.config.dispatch.minFreeMemory });
   /** What the score knows of an account: its usage, the live runs on it over every project, its samples. */
   const accountState = (name: string): AccountState => {
     const spend = home().accounts.find((a) => a.name === name)?.provider === "bedrock" ? bedrockSpend(db.bedrockTokens(name), Date.now()) : null;
@@ -359,6 +361,8 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
         idle: (): boolean => (self.plan?.start.length ?? 0) === 0,
         // A project still on its setup page opens no task cards for the owner.
         started: (): boolean => isStarted(db, project),
+        // The machine's CTO (`cto.on` in the home config), for every project; a project turns the role off to opt out.
+        cto: (): boolean => ctoOf(home()).on,
         attribution: async () => attributionOf(config.agent.attribution, await baseAttribution(repo, baseBranch)),
         hookCommand,
         guardCommand,
@@ -372,6 +376,8 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
         },
         secretCommand: (name) => `${node} ${shq(SECRET_BIN)} ${shq(homeFiles.secrets)} ${shq(name)}`,
         envFile: () => envFileLaunch(config.agent.envFile, repo, node),
+        // Each session's test runners take a share of the cores, so every agent testing at once does not take them all.
+        envDefaults: () => workerEnv(workerCap(config.dispatch.testWorkers, cores, home().maxAgents)),
         // The secrets the owner grants to one blocked run: the project's own entries in the store, or its environment file.
         grants: projectGrants(secrets, project, () => (config.agent.envFile ? envFilePath(config.agent.envFile, repo) : null), node),
         // "I'll do it" on a secret card: the owner's own Claude Code in the run's worktree, whatever agent the run is.
@@ -682,17 +688,43 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
    * digest (12 hours at most) over every served project, as lines: one `digest` event under the first
    * project (the board's Home reads the latest across projects), one message to the phone. Nothing
    * is written or sent when nothing shipped, nothing is stuck and nothing waits.
+   *
+   * Once a day, at the last of those times, the decisions the CTO made for the owner since the last
+   * list go the same way (`decisionLines`): at the foot of that digest, or on their own (a
+   * `cto.digest` event, one message) when the full digest is off or had nothing to say.
    */
   const sendDigest = async (now: number): Promise<void> => {
     const config = home().digest;
     const slot = digestDue(config, new Date(now), db.setting(DIGEST_SLOT_SETTING));
-    if (!slot) return;
-    db.setSetting(DIGEST_SLOT_SETTING, slot);
+    const listSlot = decisionsDue(ctoOf(home()), config.at, new Date(now), db.setting(DECISIONS_SLOT_SETTING));
+    if (!slot && !listSlot) return;
+    if (slot) db.setSetting(DIGEST_SLOT_SETTING, slot);
+    if (listSlot) db.setSetting(DECISIONS_SLOT_SETTING, listSlot);
     const projects = [...served.values()];
     const first = projects[0];
     if (!first) return;
-    const since = Math.max(Number(db.setting(DIGEST_AT_SETTING) ?? 0), now - DIGEST_WINDOW_MS);
     const names = projects.map((p) => p.project);
+    const short = (project: string) => project.slice(project.indexOf("/") + 1);
+    let decided: DigestLine[] = [];
+    if (listSlot) {
+      const from = Math.max(Number(db.setting(DECISIONS_AT_SETTING) ?? 0), now - DECISIONS_WINDOW_MS);
+      decided = decisionLines(db.decisions(names, { since: from, limit: 50 }).map((c) => ({ id: c.id, project: c.project, line: c.cto?.line ?? c.question })), short);
+      db.setSetting(DECISIONS_AT_SETTING, String(now));
+    }
+    const send = async (type: "digest" | "cto.digest", lines: DigestLine[]): Promise<void> => {
+      db.addEvent(first.project, null, "digest", type, digestEventText({ lines }), now);
+      changed();
+      try {
+        await new Phone(() => phoneConfig(home().phone), secrets).digest(digestText({ lines }));
+      } catch (e) {
+        db.addEvent(first.project, null, "digest", "digest.failed", `the digest was not sent to the phone: ${(e as Error).message}`.slice(0, 300));
+      }
+    };
+    if (!slot) {
+      if (decided.length) await send("cto.digest", decided);
+      return;
+    }
+    const since = Math.max(Number(db.setting(DIGEST_AT_SETTING) ?? 0), now - DIGEST_WINDOW_MS);
     const stalls: DigestStall[] = [];
     for (const p of projects) {
       // A project still on its setup page is not live yet: nothing of it is stuck.
@@ -710,18 +742,11 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
       cards: db.openCards().filter((c) => names.includes(c.project)),
       stalls,
       accounts: accountViews(home().accounts, usage, (name) => db.liveRuns().filter((r) => r.account === name).length, now, undefined, (name) => readSamples(db.setting(samplesKey(name))), balanceOf(home()), (name) => bedrockSpend(db.bedrockTokens(name), now)),
-      name: (project) => project.slice(project.indexOf("/") + 1),
+      name: short,
     });
     db.setSetting(DIGEST_AT_SETTING, String(now));
-    if (!digest) return;
-    db.addEvent(first.project, null, "digest", "digest", digestEventText(digest), now);
-    changed();
-    const phone = new Phone(() => phoneConfig(home().phone), secrets);
-    try {
-      await phone.digest(digestText(digest));
-    } catch (e) {
-      db.addEvent(first.project, null, "digest", "digest.failed", `the digest was not sent to the phone: ${(e as Error).message}`.slice(0, 300));
-    }
+    if (digest) await send("digest", [...digest.lines, ...decided]);
+    else if (decided.length) await send("cto.digest", decided);
   };
 
   const sleep = new SleepWatch(MONITOR_SEC * 1000, Date.now(), performance.now(), startedAt);

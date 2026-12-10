@@ -128,10 +128,14 @@ export const ConfigSchema = z.object({
       maxAgents: z.number().int().min(1).max(20).default(3),
       /** How often, in seconds, the dispatcher looks for ready issues: 15 s to 10 min. */
       intervalSec: z.number().int().min(15).max(600).default(60),
-      /** New starts are held while the 1-minute load average per core is above this. */
+      /** New starts are held while the share of the CPU in use over the last minute, 0 to 1, is above this; 1 never holds. */
+      maxCpuBusy: z.number().gt(0).max(1).default(MACHINE_LIMITS.maxCpuBusy),
+      /** New starts are held while the 1-minute load average per core is above this, where the CPU's share cannot be read. */
       maxLoadPerCore: z.number().positive().default(MACHINE_LIMITS.maxLoadPerCore),
       /** New starts are held while free memory, as a share of the total, is below this. */
       minFreeMemory: z.number().min(0).max(1).default(MACHINE_LIMITS.minFreeMemory),
+      /** How many workers a session's test runners may use at once (`workerEnv`): unset = the machine's working cores shared by its cap of agents, 0 = no limit set. */
+      testWorkers: z.number().int().min(0).max(64).nullable().default(null),
       /** How many days a finished run's folder in `.shogun/runs/` is kept; the daily sweep removes older ones. Its row in the database stays. */
       keepRunsDays: z.number().int().min(1).max(3650).default(30),
       /** How many issues the pull keeps queued (to build or to plan) ahead of the builders; twice the cap when unset. */

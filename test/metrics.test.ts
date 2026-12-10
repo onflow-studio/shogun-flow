@@ -35,7 +35,7 @@ describe("the machine's samples", () => {
 
   it("are made from what the daemon knows, with the machine's reading when there is one and headroom kept between 0 and 1", () => {
     const s = sampleOf({ ts: T0, agents: 2, merges: 1, opened: 3, answered: 2, machine: { loadPerCore: 0.8, freeMemory: 0.4 }, headroom: { main: 1.4, spare: -1 } });
-    expect(s).toEqual({ ts: T0, agents: 2, merges: 1, opened: 3, answered: 2, load: 0.8, memory: 0.4, headroom: { main: 1, spare: 0 } });
+    expect(s).toEqual({ ts: T0, agents: 2, merges: 1, opened: 3, answered: 2, load: 0.8, cpu: null, memory: 0.4, headroom: { main: 1, spare: 0 } });
     expect(sampleOf({ ts: T0, agents: NaN, merges: 0, opened: 0, answered: 0, machine: null, headroom: {} })).toMatchObject({ agents: 0, load: 0, memory: 0 });
   });
 

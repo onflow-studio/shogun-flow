@@ -15,11 +15,12 @@ import { BASE_FIX, baseCardText, baseIssue, baseVerdict, failsOnBase, latestFail
 import { DEPLOY_WINDOW_MS, deployChanges, type DeployWord, failedAfterDeploy, shippedView, spanWords } from "./deploys.ts";
 import { span, WAKE_GRACE_MS } from "./clock.ts";
 import { type Db, TOUCH_TYPES } from "./db.ts";
-import { type About, blockersCardText, blockersIn, groupBlockers, type Pairs, pairsOf, refsText, samePairs, seenBefore, withoutBlockers, withoutIssue } from "./blockers.ts";
+import { type About, blockersCardText, blockersIn, groupBlockers, type Own, type Pairs, pairsOf, queueable, refsText, samePairs, seenBefore, withoutBlockers, withoutIssue } from "./blockers.ts";
 import { type Parts, skipLabel, STUCK_PHONE_MS, type Stuck } from "./dispatcher.ts";
 import { stackText, type Stack } from "./stack.ts";
 import { type Lane, type LaneHold, laneHeld, lanesOf, lanesText, laneText, lanesTouched, matchPath } from "./lanes.ts";
 import { TriageLearning } from "./learn.ts";
+import { checkCto, CTO_TIMEOUT_MS, CTO_TURNS, CTO_WAIT_MAX_MS, type CtoContext, ctoCardText, ctoLine, type CtoLine, ctoRecord, crossesWords, decidable, decisionsText, escalationText, isDecision, overruleText, parseCtoVerdict } from "./cto.ts";
 import { takesRecommended } from "./rules.ts";
 import { type Account, type AccountPick, type AccountState, type AccountUsage, accountsOf, BALANCE, type Balance, hit as usageHit, KEEP_USAGE_MS, type Kinds, lifted as usageLifted, OPEN, pickAccount, pickLine, readSamples, readUsage, rehomeLine, rehomeMove, reported as usageReported, samplesKey, type UsageReport, usageChanged, usageKey } from "./accounts.ts";
 import { AGENT_READY_MS, agentKinds, isAuto, notReadyLine, promptFor } from "./auto.ts";
@@ -27,23 +28,24 @@ import { type AgentLimit, limitLine, type LimitState } from "./limit.ts";
 import { allowedBy, allowLabel, allowedNote, ANOTHER_SOURCE, anotherSourceText, hostOfChoice, namesHost, refusedHosts } from "./hosts.ts";
 import { BY_HAND, byHandChoices, byHandPrompt, DONE_BY_HAND, doneText, GRANT, grantChoices, grantedNote, namesOnCard, namesText, ownerSessionName, scrub, secretsAsked, SKIP_SECRET, skipText } from "./grants.ts";
 import { leftAlone, orphansOf, type Proc, staleWorktrees, worktreeStates, type WorktreeState } from "./orphans.ts";
-import { branchFor, classifyMessage, classifyPlan, classifyReview, classifySetup, endingOf, firstLine, followUps, issueOrder, issueRef, messageTail, PARKED, planDescription, RUN_BRANCH, SCHEDULED, screenChoices, screenExcerpt, textQuestion, transientApiError, trustPrompt, type Plan, type Review, type SetupDocs } from "./outcome.ts";
+import { branchFor, classifyMessage, classifyPlan, classifyReview, classifySetup, endingOf, firstLine, followUpDetail, followUps, issueOrder, issueRef, leftForOwner, messageTail, PARKED, planDescription, RUN_BRANCH, SCHEDULED, screenChoices, screenExcerpt, textQuestion, transientApiError, trustPrompt, type Plan, type Review, type SetupDocs } from "./outcome.ts";
 import { closeRunDirs, makeRunDir, makeRunTmp, runTmp, SPOOL_FILES, writeLaunch, writePrivate } from "./rundir.ts";
-import { BUILT_IN_PLACES, CARD_PLACEHOLDERS, fillPrompt, placeOf, readsFiles, readsOnly, roleOnCards, rolesAt, type Place, type PlaceholderName, type Role } from "./roles.ts";
+import { BUILT_IN_PLACES, CARD_PLACEHOLDERS, fillPrompt, placeOf, readsFiles, readsOnly, roleOnCards, roleOnEscalations, rolesAt, type Place, type PlaceholderName, type Role } from "./roles.ts";
 import { passStep } from "./pass.ts";
 import { planWords } from "./plan-words.ts";
 import { NO_PORTS, portRange, stackEnv } from "./ports.ts";
+import { isLeft, type LeftPr, leftPrsCardText } from "./left-prs.ts";
 import { parseReportAnswer, REPORT_CHOICES } from "./report-answer.ts";
-import { clearedText, landedText, onWork, parkStale, parkView, parseWait, probeDue, probeResult, probeText, waitHead, waitOf, workRef, type Park, type ParkView, type Probe, type ProbeInput, type Watch, type WorkRef } from "./park.ts";
+import { clearedText, landedText, onWork, overText, overWords, parkStale, parkView, parseWait, probeDue, probeResult, probeText, refsIn, refsLine, waitHead, waitList, waitOf, waitOver, workRef, type Park, type ParkView, type Probe, type ProbeInput, type Watch, type WorkRef, type WorkState } from "./park.ts";
 import { dueSlot, heldBy, issuesText, onClock, onlyIssues } from "./schedule.ts";
 import { type Tier, type TierPick, type TierTable, bedrockLaunchModel, claudeLaunchModel, claudeModelMatches, offersModel, tierLaunch, tierOf, unknownModelLine } from "./tiers.ts";
 import { bedrockSpend, readBedrockThrottle } from "./bedrock.ts";
 import { KEEP_METRICS_MS } from "./metrics.ts";
-import { autoAccepts, BODY_MAX, fileRefusal, type IssueProposal, lapsed, SUGGESTION_LAPSE_MS, parseBriefing, parseGoal, parseProposals, PROPOSAL_CHOICES, proposalCardText, proposalKeyOf, proposalPattern, withRank } from "./proposals.ts";
+import { autoAccepts, BODY_MAX, fileRefusal, type IssueProposal, lapsed, movedOn, sameIssue, SUGGESTION_LAPSE_MS, parseBriefing, parseGoal, parseProposals, PROPOSAL_CHOICES, proposalCardText, proposalKeyOf, proposalPattern, withRank } from "./proposals.ts";
 import { HUMAN_TASK, isHumanTask, taskChoices, taskLeftKey, taskSync, taskText } from "./tasks.ts";
 import { answersText, cardText, checkVerdict, checksText, feedText, fitted, messageText, parseVerdict, REPORT_RULES, rewritten, TRIAGE_TIMEOUT_MS, TRIAGED, triageSession, type TriageSessionOptions, type TriageSessionResult } from "./triage.ts";
 import type { Attribution } from "./attribution.ts";
-import { DEPS_LENT, LIVE, MERGE_QUEUED, NO_CHECKS_MS, noAnswer, ON_BACKGROUND, ON_LIMIT, type Agent, type AgentSignal, type AskQuestion, type Card, type CardKind, type Choice, type Checks, type CodeHost, type DeployRun, type Grants, type Issue, type McpServer, type MergeMethod, type Notifier, type Permissions, type PrState, type ReportState, type Run, type RunStatus, type Sessions, type Tracker, type Workspace, type BaseChecks } from "./types.ts";
+import { DEPS_LENT, LIVE, MERGE_QUEUED, NO_CHECKS_MS, noAnswer, ON_BACKGROUND, ON_LIMIT, type Agent, type AgentSignal, type AskQuestion, type Card, type CardKind, type Choice, type CtoRecord, type TriageVerdict, type Checks, type CodeHost, type DeployRun, type Grants, type Issue, type McpServer, type MergeMethod, type Notifier, type Permissions, type PrState, type ReportState, type Run, type RunStatus, type Sessions, type Tracker, type Workspace, type BaseChecks } from "./types.ts";
 
 export interface RunDeps {
   db: Db;
@@ -108,6 +110,8 @@ export interface RunDeps {
    */
   ownerSession?: { installed(): boolean; script(o: { runId: string; workdir: string; promptFile: string }): string };
   env(runId: string): Record<string, string>;
+  /** What a run's session starts with only where nothing set it already: the cap on its test runners' workers (`workerEnv`). */
+  envDefaults?(): Record<string, string>;
   /** The run's hook secret, written to its folder for the hook forwarder (`SECRET_FILE`). */
   hookSecret?(runId: string): string;
   /** What a run's first session gets when it is the one to run the sandbox probe (`SandboxProbe.want`); `localStack`: the session's sandbox opens local ports. None without it. */
@@ -132,6 +136,14 @@ export interface RunDeps {
   endProcess?(pid: number): Promise<boolean>;
   /** Runs the role on cards over a card (`triageSession`); a test's stand-in. */
   triageSession?(o: TriageSessionOptions): Promise<TriageSessionResult>;
+  /** Whether the machine's CTO is on (`cto.on` in `~/.shogun/config.json`): a card that would reach the owner is read once more by the role on escalations. Off without it. */
+  cto?(): boolean;
+  /** Runs the role on escalations over a card (`triageSession` with more turns); a test's stand-in. */
+  ctoSession?(o: TriageSessionOptions): Promise<TriageSessionResult>;
+  /** How long the CTO gets; `CTO_TIMEOUT_MS` without it. */
+  ctoTimeoutMs?: number;
+  /** The machine's line of CTO sessions, one at a time; the process's own without it. */
+  ctoLine?: CtoLine;
   /** How long triage gets to answer before the card goes through as written; `TRIAGE_TIMEOUT_MS` without it. */
   triageTimeoutMs?: number;
   /** The role files: the repository's own (`.shogun/roles/`, where a rule the owner confirmed is written) and the built-in ones. Without them, nothing is confirmed. */
@@ -165,6 +177,8 @@ const clockOf = (ts: number) => new Date(ts).toLocaleTimeString("en-GB", { hour:
 /** A blocked card's choices: the session is told to try again, or stopped. A card the agent opened with none keeps none (so triage may write its own) and the board offers these two. */
 export const BLOCKED_CHOICES: Choice[] = [{ label: "try again" }, { label: "stop the run" }];
 /** An answer to a blocked card of an ended run that asks for nothing to be done: "stop the run", "leave it", "carry on" (hand the pull request over as it is). */
+/** Who a tracker note says decided: the owner, or the CTO standing in for them (`src/core/cto.ts`). */
+const deciderOf = (by: string) => (by === "cto" ? "shogun-flow's CTO, deciding for the owner," : "The owner");
 const DECLINES = /^\s*(stop|leave|ignore|dismiss|skip|no\b|never ?mind|do nothing|carry on)/i;
 /** Events older than this many days are pruned by the sweep, but those in `KEPT_EVENTS`. */
 export const KEEP_EVENTS_DAYS = 180;
@@ -350,6 +364,8 @@ const BASE_FAILED = "base.failed";
 const BASE_SAID = "base.said:";
 /** The setting (`<project>:base.card`): the one card for a red base nobody is fixing, and the pull requests it named. */
 const BASE_CARD = "base.card";
+/** The setting that keeps the project's one card on the pull requests nobody watches (`leftPrsCard`): the card and the pull requests it named. */
+const LEFT_PRS_CARD = "prs.card";
 /** The outcome of a ci-fixer that ended on the base's red having pushed nothing: no attempt of the pull request's own. */
 const ON_BASE = "base";
 /**
@@ -554,6 +570,8 @@ export class RunManager {
   /** Runs whose turn ended while their own background work runs: what runs, since when, and the line it replaced. */
   private background = new Map<string, { what: string; since: number; stage: string | null }>();
   private nudges = new Map<string, number>();
+  /** The pending cards triage or the CTO reads now: one left pending by a restart is in neither, and is read again or opened (`reconcileCards`). */
+  private reading = new Set<number>();
   /** The owner's replies to a run still `starting`, typed once its session has taken the role's prompt (`reply`, `typeHeldReplies`). */
   private heldReplies = new Map<string, { text: string; by: string }[]>();
   /**
@@ -1216,13 +1234,14 @@ export class RunManager {
       // Claude always gets an explicit model; Codex uses its own default when none is named.
       model: launchModel,
       effort: tiered?.effort ?? null,
-      env: { ...this.d.env(run.id), ...(resume ? {} : (this.d.probe?.(run.id, agent.kind, runDir, !!stack) ?? {})), SHOGUN_RUN_DIR: runDir, SHOGUN_WORKTREE: run.workdir, TMPDIR: tmp, CLAUDE_CODE_TMPDIR: tmp, ...(readOnly ? { SHOGUN_READ_ONLY: "1" } : { SHOGUN_BRANCH: run.branch }), ...(envFile ? { SHOGUN_ENV_FILE: envFile.path } : {}), ...issues, ...accountEnv(account), ...(stack ? stackEnv(stack.ports) : {}) },
+      env: { ...this.d.env(run.id), ...(resume ? {} : (this.d.probe?.(run.id, agent.kind, runDir, !!stack) ?? {})), SHOGUN_RUN_DIR: runDir, SHOGUN_WORKTREE: run.workdir, TMPDIR: tmp, CLAUDE_CODE_TMPDIR: tmp, ...(readOnly ? { SHOGUN_READ_ONLY: "1" } : { SHOGUN_BRANCH: run.branch, ...(run.pr != null ? { SHOGUN_PR: String(run.pr) } : {}) }), ...(envFile ? { SHOGUN_ENV_FILE: envFile.path } : {}), ...issues, ...accountEnv(account), ...(stack ? stackEnv(stack.ports) : {}) },
       ...(account ? { account: { name: account.name, ...(account.configDir ? { configDir: account.configDir } : {}), ...(account.home ? { home: account.home } : {}) } } : {}),
       hookCommand: this.d.hookCommand,
       guardCommand: this.d.guardCommand,
       ...(this.d.statusCommand ? { statusCommand: this.d.statusCommand } : {}),
       ...(this.d.secretCommand ? { secretCommand: this.d.secretCommand } : {}),
       ...(envFile ? { envFile: { path: envFile.path, command: envFile.command } } : {}),
+      ...(this.d.envDefaults ? { envDefaults: this.d.envDefaults() } : {}),
       ...(grantCommand ? { grants: { command: grantCommand } } : {}),
       readOnly,
       ...(this.notes() ? { notes: this.notes() } : {}),
@@ -1875,6 +1894,8 @@ export class RunManager {
     } else if (outcome.kind === "blocked" && place === "build" && !this.onProject(run) && (await this.parkOnWait(run, outcome.reason))) {
       // A builder blocked only until another issue or pull request of the project lands: parked on it, no card. Before its own
       // pull request is read, since that one must not be handed over for a merge while it waits.
+    } else if (outcome.kind === "blocked" && place === "build" && !this.onProject(run) && (await this.waitIsOver(run, outcome.reason))) {
+      // A builder blocked on work the tracker says is done (or on its own issue's parent): nothing to wait for, so it is told to build, no card.
     } else if (outcome.kind === "blocked" && this.placeOfRun(run) === "build" && (await this.ownPr(run)) !== null) {
       // A builder "blocked" with its pull request open and mergeable: what blocks it is the checks, which shogun-flow reads itself (a red base gets its own fixer, a red branch a ci-fixer). A ci-fixer's blocked is a dead end the owner reads.
       const pr = (await this.ownPr(run))!;
@@ -1994,6 +2015,24 @@ export class RunManager {
   private async reconcileCards(): Promise<void> {
     const role = roleOnCards(this.d.roles(), this.d.settings().off);
     const triage = role && this.agentOf(role.agent ?? null).oneShotLaunch ? role : null;
+    // A card a restart left pending, with nobody reading it: triage reads one it never read, the CTO one it may decide, and any other opens.
+    for (const card of this.d.db.pendingCards(this.d.project)) {
+      if (this.reading.has(card.id)) continue;
+      const run = card.run_id ? this.d.db.getRun(card.run_id) : null;
+      if (run && triage && card.triage === null && TRIAGED.includes(card.kind)) {
+        void this.triage(card, run, triage).catch((e) => this.event(run, "triage", "triage.failed", `${card.kind}: ${String((e as Error)?.message ?? e)}`.slice(0, 300)));
+        continue;
+      }
+      const stuck = card.kind !== "stuck" || card.run_id ? null : this.blockersAsked(card) ? "blockers" : this.baseCardTold()?.card === card.id ? "base" : null;
+      const cto = card.run_id && !run ? null : this.ctoTakes(card, run, stuck);
+      if (cto) void this.cto(card, run, cto, stuck);
+      else {
+        const opened = this.d.db.openPending(card.id);
+        this.d.changed();
+        if (opened && run) this.notify(opened, run);
+        else if (opened) this.notifyStuck(opened);
+      }
+    }
     for (const card of this.d.db.openCards(undefined, this.d.project)) {
       if (!card.run_id) continue;
       const run = this.d.db.getRun(card.run_id);
@@ -2248,7 +2287,8 @@ export class RunManager {
     const key = `${project}:${BASE_CARD}`;
     const told = this.baseCardTold();
     const card = told ? db.getCard(told.card) : null;
-    const open = card?.status === "open" ? card : null;
+    // One the CTO still reads counts as the card: closed with it, never opened twice, not written again meanwhile.
+    const open = card?.status === "open" || card?.status === "pending" ? card : null;
     const held = this.heldOnBase();
     const onBase = (r: Run | null | undefined) => r?.issue.startsWith(BASE_FIX) ?? false;
     const taken = db.liveRuns(project).some(onBase) || db.followedRuns(project).some(onBase) || db.openCards(undefined, project, true).some((c) => c.run_id != null && onBase(db.getRun(c.run_id)));
@@ -2269,14 +2309,76 @@ export class RunManager {
     const checks = [...new Set([...(base ? this.baseFailing() : []), ...prs.flatMap((pr) => this.saidOf(pr)?.checks ?? [])])];
     const text = baseCardText(name, checks, held.map((h) => ({ pr: h.pr, title: h.run.title })), base?.url ?? null);
     if (open) {
-      if (open.question !== text.question || open.detail !== text.detail) {
+      if (open.status === "open" && (open.question !== text.question || open.detail !== text.detail)) {
         db.setCardText(open.id, text.question, text.detail);
         db.setSetting(key, JSON.stringify({ card: open.id, prs }));
         this.d.changed();
       }
       return;
     }
-    const made = db.openCard({ project, run_id: null, kind: "stuck", question: text.question, detail: text.detail, choices: [{ label: RERUN_HELD, description: `each one is updated with ${name}, or its failing checks are run again where it is` }] });
+    const choices = [{ label: RERUN_HELD, description: `each one is updated with ${name}, or its failing checks are run again where it is` }];
+    const cto = this.ctoTakes({ kind: "stuck", question: text.question, choices, run_id: null }, null, "base");
+    const made = db.openCard({ project, run_id: null, kind: "stuck", question: text.question, detail: text.detail, choices, status: cto ? "pending" : "open" });
+    db.setSetting(key, JSON.stringify({ card: made.id, prs }));
+    db.addEvent(project, null, "shogun", "card", `stuck: ${text.question.replace("\n", ": ")}`.slice(0, 300));
+    this.d.changed();
+    if (cto) void this.cto(made, null, cto, "base");
+    else this.notifyStuck(made);
+  }
+
+  /**
+   * The one card for the pull requests nobody watches (`isLeft`), on no run: an open pull request of a run's
+   * branch whose issue the tracker confirms closed, with no live run and no open card on it or its issue. Told
+   * once: written again as pull requests join or leave, closed on its own once none is left, and one the owner
+   * dismissed is not opened again for the pull requests it named. Nothing is closed for them: the card has no choices.
+   * The tracker or the code host not answering leaves everything as it is.
+   */
+  private async leftPrsCard(issues: () => Promise<Issue[] | null>): Promise<void> {
+    const { db, project } = this.d;
+    const key = `${project}:${LEFT_PRS_CARD}`;
+    const told = JSON.parse(db.setting(key) ?? "null") as { card: number; prs: number[] } | null;
+    const card = told ? db.getCard(told.card) : null;
+    const open = card?.status === "open" ? card : null;
+    const handed = this.handedOver();
+    const live = db.liveRuns(project);
+    const covered = new Set([...db.openCards(undefined, project, true), ...db.snoozedCards(project)].flatMap((c) => (c.run_id ? [db.getRun(c.run_id)] : [])).flatMap((r) => (r ? [r.issue, ...(r.pr != null ? [`pr ${r.pr}`] : [])] : [])));
+    const candidates = [...handed.values(), ...this.offBoard(handed).values()]
+      .map((group) => group.at(-1)!)
+      .filter((r) => !this.onProject(r) && r.branch.startsWith(RUN_BRANCH) && !live.some((l) => l.issue === r.issue || l.pr === r.pr) && !covered.has(r.issue) && !covered.has(`pr ${r.pr}`));
+    if (!candidates.length && !told) return;
+    const listed = candidates.length ? await issues() : [];
+    if (!listed) return;
+    const left: LeftPr[] = [];
+    for (const run of candidates) {
+      if (listed.some((i) => i.id === run.issue)) continue;
+      const issue = await this.d.tracker.issue(run.issue).catch(() => null);
+      if (!issue) return;
+      const pr = issue.closed ? await this.d.codeHost.pr(run.pr!).catch(() => null) : null;
+      if (issue.closed && !pr) return;
+      if (pr && isLeft({ open: pr.state === "open", runBranch: true, issueClosed: true, live: false, card: false })) left.push({ pr: pr.number, url: pr.url, issue: run.issue, title: run.title, mergeable: pr.mergeable });
+    }
+    if (!left.length) {
+      if (open) {
+        db.closeCard(open.id, "dismissed", "no pull request is left unwatched");
+        db.addEvent(project, null, "shogun", "card.closed", "stuck: no pull request is left unwatched any more");
+        this.d.changed();
+      }
+      if (told) db.deleteSetting(key);
+      return;
+    }
+    const prs = left.map((l) => l.pr).sort((a, b) => a - b);
+    if (told && !open && prs.every((pr) => told.prs.includes(pr))) return;
+    const text = leftPrsCardText(left);
+    if (open) {
+      if (open.question !== text.question || open.detail !== text.detail) {
+        db.setCardText(open.id, text.question, text.detail);
+        db.setSetting(key, JSON.stringify({ card: open.id, prs }));
+        db.addEvent(project, null, "shogun", "card.updated", `stuck, now: ${text.question.replace("\n", ": ")}`.slice(0, 300));
+        this.d.changed();
+      }
+      return;
+    }
+    const made = db.openCard({ project, run_id: null, kind: "stuck", question: text.question, detail: text.detail, choices: [] });
     db.setSetting(key, JSON.stringify({ card: made.id, prs }));
     db.addEvent(project, null, "shogun", "card", `stuck: ${text.question.replace("\n", ": ")}`.slice(0, 300));
     this.d.changed();
@@ -3208,9 +3310,12 @@ export class RunManager {
         else this.d.db.addEvent(this.d.project, null, by, "proposal.skipped", summary);
         continue;
       }
-      for (const open of this.proposals().filter((x) => proposalKeyOf(x.proposal) === proposalKeyOf(p))) {
-        this.d.db.closeCard(open.card.id, "dismissed", "replaced");
-        this.d.db.deleteSetting(this.proposalKey(open.card.id));
+      // One open suggestion per issue: a card on it is replaced, one whose kept proposal was lost too (`sameIssue`).
+      for (const open of this.d.db.suggestionCards(this.d.project)) {
+        const kept = this.proposalOf(open);
+        if (!sameIssue({ issue: open.issue, key: kept ? proposalKeyOf(kept) : null }, p)) continue;
+        this.d.db.closeCard(open.id, "dismissed", "replaced");
+        this.d.db.deleteSetting(this.proposalKey(open.id));
       }
       const card = this.d.db.openCard({ project: this.d.project, run_id: run?.id ?? null, issue: p.issue || null, kind: "suggestion", question, detail, choices: PROPOSAL_CHOICES, recommended: 0, replace: false });
       this.d.db.setSetting(this.proposalKey(card.id), JSON.stringify(p));
@@ -3385,15 +3490,32 @@ export class RunManager {
   /**
    * A harmless proposal (to next, to later) two hours old is accepted on its own, unless the owner asked to be asked
    * every time on its pattern. One left unanswered for `SUGGESTION_LAPSE_MS` lapses first: closed, a
-   * `proposal.lapsed` event, nothing moved, and the product manager may make it again.
+   * `proposal.lapsed` event, nothing moved, and the product manager may make it again. So does one whose issue
+   * moved on without it (`movedOn`): a run works on the issue, its pull request merged here, or the tracker
+   * confirms it closed (`issues`: the follow's one read of the open issues; left out or unanswered, nothing is asked).
    */
-  async autoAcceptProposals(now: number): Promise<void> {
-    for (const card of this.d.db.suggestionCards(this.d.project).filter((c) => lapsed(c, now))) {
+  async autoAcceptProposals(now: number, issues?: () => Promise<Issue[] | null>): Promise<void> {
+    const lapse = (card: Card, why: string) => {
       const proposal = this.proposalOf(card);
       this.d.db.closeCard(card.id, "dismissed", "lapsed");
       this.d.db.deleteSetting(this.proposalKey(card.id));
-      this.d.db.addEvent(this.d.project, card.run_id, "shogun", "proposal.lapsed", `lapsed after ${span(SUGGESTION_LAPSE_MS)} without an answer: ${proposal?.what ?? firstLine(card.question)}`.slice(0, 300));
+      this.d.db.addEvent(this.d.project, card.run_id, "shogun", "proposal.lapsed", `lapsed ${why}: ${proposal?.what ?? firstLine(card.question)}`.slice(0, 300));
       this.d.changed();
+    };
+    for (const card of this.d.db.suggestionCards(this.d.project).filter((c) => lapsed(c, now))) lapse(card, `after ${span(SUGGESTION_LAPSE_MS)} without an answer`);
+    const about = this.d.db.suggestionCards(this.d.project).flatMap((card) => {
+      const issue = card.issue || this.proposalOf(card)?.issue;
+      return issue ? [{ card, issue }] : [];
+    });
+    if (about.length) {
+      const live = new Set(this.d.db.liveRuns(this.d.project).map((r) => r.issue));
+      const open = issues ? await issues() : null;
+      for (const { card, issue } of about) {
+        const merged = this.d.db.issueRuns(this.d.project, issue).some((r) => r.merged_at != null);
+        const closed = !merged && !live.has(issue) && !!open && !open.some((i) => i.id === issue) && ((await this.d.tracker.issue(issue).catch(() => null))?.closed ?? false);
+        const why = movedOn(issue, { closed, merged, live: live.has(issue) });
+        if (why) lapse(card, `since ${why}`);
+      }
     }
     const rules = this.d.db.triageRules(this.d.project);
     const askedEveryTime = (pattern: string) => rules.some((r) => r.status === "ask" && r.pattern.trim().toLowerCase() === pattern);
@@ -3460,7 +3582,7 @@ export class RunManager {
     const left = this.followUpsOf(pr);
     if (left.length) {
       await this.openCard(run, "report", `${issueRef(run.issue)} ${run.title}: pull request #${pr} is merged; ${left.length === 1 ? "a check is" : `${left.length} checks are`} left for you`, {
-        detail: `Follow-up for you:\n${left.map((f) => `- ${f}`).join("\n")}`,
+        detail: followUpDetail(left),
       });
     }
     this.cleanup(run);
@@ -3761,7 +3883,7 @@ export class RunManager {
 
     if (card.kind === "plan") {
       close();
-      if (a.option === 0) await this.track(run, this.d.tracker.markReady(run.issue, `The owner chose to build the plan: shogun-flow marked this issue ready.`), `marked ${issueRef(run.issue)} ready to build`, "marking it ready failed", by);
+      if (a.option === 0) await this.track(run, this.d.tracker.markReady(run.issue, `${deciderOf(by)} chose to build the plan: shogun-flow marked this issue ready.`), `marked ${issueRef(run.issue)} ready to build`, "marking it ready failed", by);
       return;
     }
     if (card.kind === "failed") {
@@ -3769,15 +3891,16 @@ export class RunManager {
       if (a.option === 0) await this.retry(run);
       return;
     }
-    // An answer to a hand-over acts on its pull request; an empty one (dismiss) only closes the card.
+    // An answer to a hand-over acts on its pull request; an empty one (dismiss) only closes the card. What a merge left for the owner asks nothing of its pull request: any answer closes it.
     const asked = a.option !== undefined ? card.choices[a.option]?.label : a.text?.trim();
+    if (leftForOwner(card)) return close();
     if (card.kind === "report" && run.pr != null && asked) return this.answerReport(card, run, asked, a.option === undefined, by, close);
     // "fix #616 first": the owner wants that issue fixed on its own, not by this run. The run manager queues it and stops this run (one that has ended is not stopped); its pull request waits for the fix.
     const first = fixFirst(label);
     if (first && (card.kind === "blocked" || card.kind === "ask") && first !== run.issue) {
       const live = LIVE.includes(run.status);
       close();
-      await this.track(run, this.d.tracker.markReady(first, `The owner chose to fix this first, from ${issueRef(run.issue)}'s card: shogun-flow queued it.`), `queued ${issueRef(first)} to build: the owner wants it fixed first`, "queuing it failed", by);
+      await this.track(run, this.d.tracker.markReady(first, `${deciderOf(by)} chose to fix this first, from ${issueRef(run.issue)}'s card: shogun-flow queued it.`), `queued ${issueRef(first)} to build: ${by === "cto" ? "the CTO decided to fix it first" : "the owner wants it fixed first"}`, "queuing it failed", by);
       this.event(run, "shogun", "fix.first", `${issueRef(first)} is queued to build first; ${live ? "this run stops" : "this run has ended"}${run.pr ? `, pull request #${run.pr} waits for it` : ""}`);
       return live ? this.stop(run.id, by) : undefined;
     }
@@ -4439,7 +4562,7 @@ export class RunManager {
     const left = this.followUpsOf(pr);
     if (left.length) {
       await this.openCard(run, "report", `${issueRef(run.issue)} ${run.title}: pull request #${pr} is merged; ${left.length === 1 ? "a check is" : `${left.length} checks are`} left for you`, {
-        detail: `Follow-up for you:\n${left.map((f) => `- ${f}`).join("\n")}`,
+        detail: followUpDetail(left),
       });
     }
     this.d.changed();
@@ -4773,9 +4896,9 @@ export class RunManager {
     else if (last) this.event(run, "code-host", "pr.green", `checks on pull request #${pr.number} are ${pr.checks}`);
   }
 
-  /** A report whose pull request merged or closed needs nobody: shogun-flow answers it, so it is not a touch. */
+  /** A report whose pull request merged or closed needs nobody: shogun-flow answers it, so it is not a touch. Never the one a merge left for the owner (`leftForOwner`): that one is theirs to close. */
   private closeReport(run: Run, how: "merged" | "closed"): void {
-    for (const card of this.d.db.openCards(run.id).filter((c) => c.kind === "report")) {
+    for (const card of this.d.db.openCards(run.id).filter((c) => c.kind === "report" && !leftForOwner(c))) {
       this.d.db.closeCard(card.id, "answered", how);
       this.event(run, "shogun", "card.closed", `report: pull request #${run.pr} ${how}`);
       this.d.changed();
@@ -4842,7 +4965,7 @@ export class RunManager {
     const live = new Set(this.d.db.liveRuns(this.d.project).map((r) => r.issue));
     for (const card of cards) {
       const run = card.run_id ? this.d.db.getRun(card.run_id) : null;
-      if (!run || this.onProject(run) || this.d.db.getCard(card.id)?.status !== "open") continue;
+      if (!run || this.onProject(run) || leftForOwner(card) || this.d.db.getCard(card.id)?.status !== "open") continue;
       if (open && !open.has(run.issue) && (await this.d.tracker.issue(run.issue).catch(() => null))?.closed) {
         this.closeMoved(run, card, `${issueRef(run.issue)} is closed`);
         await this.stopOnClosed(run);
@@ -5145,6 +5268,7 @@ export class RunManager {
       const issues = () => (read ??= this.openIssues());
       await this.closeMovedOn(issues);
       await this.baseCard();
+      await this.leftPrsCard(issues);
       if (this.d.started?.() !== false) {
         const open = await issues();
         if (open) await this.syncTasks(open);
@@ -5152,7 +5276,7 @@ export class RunManager {
       await this.probes(now);
       await this.watches(now);
       await this.followDeploys(now);
-      await this.autoAcceptProposals(now);
+      await this.autoAcceptProposals(now, issues);
       await this.takeRecommended(now);
     }
     passStep(`${this.d.project}: the merge line`);
@@ -5286,8 +5410,11 @@ export class RunManager {
 
   private setStatus(run: Run, status: RunStatus, patch: Partial<Run> = {}): void {
     // The caller's copy can be stale after an await: a finished run stays finished.
-    const current = this.d.db.getRun(run.id)?.status ?? run.status;
+    const now = this.d.db.getRun(run.id);
+    const current = now?.status ?? run.status;
     if (!LIVE.includes(current)) return;
+    // "Waiting on its background job" is said of a run at work only: on any other status the line it replaced comes back.
+    if (status !== "working" && patch.stage === undefined && (now?.stage ?? run.stage)?.startsWith(ON_BACKGROUND)) patch = { ...patch, stage: this.background.get(run.id)?.stage ?? null };
     const ended = LIVE.includes(status) ? {} : { ended_at: Date.now() };
     this.d.db.updateRun(run.id, { status, ...ended, ...patch });
     if (current !== status) this.d.db.addEvent(run.project, run.id, "shogun", "status", `${current} → ${status}`);
@@ -5329,7 +5456,9 @@ export class RunManager {
     question = this.clean(run, question);
     if (extra.detail) extra = { ...extra, detail: this.clean(run, extra.detail) };
     if (extra.choices) extra = { ...extra, choices: extra.choices.map((c) => ({ ...c, label: this.clean(run, c.label), ...(c.description ? { description: this.clean(run, c.description) } : {}) })) };
-    const card = this.d.db.openCard({ project: run.project, run_id: run.id, kind, question: question.slice(0, 600), ...extra, status: triage ? "pending" : "open", report_state });
+    // With no triage to read it, a card the CTO may decide is pending for the CTO instead.
+    const cto = triage ? null : this.ctoTakes({ kind, question: question.slice(0, 600), detail: extra.detail ?? null, choices: extra.choices ?? [], run_id: run.id }, run);
+    const card = this.d.db.openCard({ project: run.project, run_id: run.id, kind, question: question.slice(0, 600), ...extra, status: triage || cto ? "pending" : "open", report_state });
     // A new hand-over of a pull request the owner already clicked merge on is no question: folded under queued at once.
     if (kind === "report" && !triage && run.pr != null && this.ownerMerges().has(run.pr)) this.d.db.queueReports([run.id], true);
     this.event(run, "shogun", "card", `${kind}: ${question}`.slice(0, 300));
@@ -5337,8 +5466,273 @@ export class RunManager {
     this.d.changed();
     // Not awaited: neither triage nor a slow send holds the run or the hook that reported.
     if (triage) void this.triage(card, run, triage).catch((e) => this.event(run, "triage", "triage.failed", `${kind}: ${String((e as Error)?.message ?? e)}`.slice(0, 300)));
+    else if (cto) void this.cto(card, run, cto);
     else this.notify(card, run);
     return card;
+  }
+
+  // ---- the CTO: a card that would reach the owner, read once more and decided when it may be ----
+
+  /** The role on escalations, while the machine's CTO is on, the project has not turned the role off and its agent can run headless. */
+  private ctoRole(): Role | null {
+    if (!this.d.cto?.()) return null;
+    const role = roleOnEscalations(this.d.roles(), this.d.settings().off);
+    return role && this.agentOf(role.agent ?? null).oneShotLaunch ? role : null;
+  }
+
+  /** What the gate (`decidable`, `checkCto`) knows of a card beside the card itself. */
+  private ctoContext(card: Pick<Card, "kind" | "question" | "choices" | "run_id"> & Partial<Pick<Card, "before">>, run: Run | null, stuck: CtoContext["stuck"] = null): CtoContext {
+    const live = !!run && LIVE.includes(this.d.db.getRun(run.id)?.status ?? "failed");
+    // The board's two choices on a blocked card the agent gave none act only on a live session: an ended run is answered in words.
+    const choices = card.kind === "blocked" && !card.choices.length && !card.before && live ? BLOCKED_CHOICES : card.choices;
+    return {
+      choices,
+      live,
+      stuck: card.kind === "stuck" && !card.run_id ? stuck : null,
+      reviewed: card.kind === "report" && (card.before?.question ?? card.question).includes(REVIEWED),
+      ask: this.d.db.triageRules(this.d.project).filter((r) => r.status === "ask" && r.kind === card.kind).map((r) => r.pattern),
+    };
+  }
+
+  /** The role that reads this card for the CTO, or null when the CTO is off or the card is the owner's alone (`decidable`). */
+  private ctoTakes(card: Pick<Card, "kind" | "question" | "choices" | "run_id"> & Partial<Pick<Card, "before" | "pattern" | "cto" | "detail">>, run: Run | null, stuck: CtoContext["stuck"] = null): Role | null {
+    const role = this.ctoRole();
+    // A hand-over the owner already clicked merge on is no question: nobody decides it again.
+    if (card.kind === "report" && run?.pr != null && this.ownerMerges().has(run.pr)) return null;
+    return role && decidable(card, this.ctoContext(card, run, stuck)) === null ? role : null;
+  }
+
+  /** An event of the CTO's: on the card's run, or on the project for a card on no run. */
+  private ctoEvent(run: Run | null, type: string, summary: string): void {
+    if (run) this.event(run, "cto", type, summary.slice(0, 300));
+    else this.d.db.addEvent(this.d.project, null, "cto", type, summary.slice(0, 300));
+  }
+
+  /** A card the CTO does not decide reaches the owner now, as it would have without the CTO: open, with the record of why, and the notifiers told. */
+  private ctoRelease(card: Card, run: Run | null, record: CtoRecord, rewrite: { question?: string; choices?: Choice[]; before?: Card["before"] } = {}): void {
+    const opened = this.d.db.ctoCard(card.id, record, { open: true, ...rewrite });
+    this.d.changed();
+    if (!opened) return;
+    if (run) this.notify(opened, run);
+    else this.notifyStuck(opened);
+  }
+
+  /**
+   * The CTO reads a pending card: in the machine's line (one session at a time, `CtoLine`), a
+   * headless read-only session of the role on escalations, and the verdict applied when the gate
+   * lets it (`checkCto`). One pass per card. Whatever goes wrong, the card never stays pending: it
+   * reaches the owner as it would have without the CTO.
+   */
+  private async cto(card: Card, run: Run | null, role: Role, stuck: CtoContext["stuck"] = null): Promise<void> {
+    this.reading.add(card.id);
+    try {
+      await (this.d.ctoLine ?? ctoLine).run((waited) => this.ctoRead(card, run, role, stuck, waited));
+    } catch (e) {
+      this.ctoEvent(run, "cto.failed", `${card.kind}: ${String((e as Error)?.message ?? e)}`);
+    } finally {
+      this.reading.delete(card.id);
+      const left = this.d.db.getCard(card.id);
+      if (left?.status === "pending") this.ctoRelease(left, run, ctoRecord(null, "failed", Date.now(), { why: "the CTO did not finish reading it" }));
+    }
+  }
+
+  private async ctoRead(card: Card, run: Run | null, role: Role, stuck: CtoContext["stuck"], waited: number): Promise<void> {
+    const { db } = this.d;
+    const pending = () => {
+      const c = db.getCard(card.id);
+      return c?.status === "pending" ? c : null;
+    };
+    const fail = (c: Card, why: string) => {
+      this.ctoEvent(run, "cto.failed", `${c.kind}: ${why}`);
+      this.ctoRelease(c, run, ctoRecord(null, "failed", Date.now(), { why }));
+    };
+    let now = pending();
+    if (!now) return;
+    if (waited > CTO_WAIT_MAX_MS) return fail(now, `waited ${span(waited)} in the CTO's line: it goes to the owner as it is`);
+    const timeoutMs = this.d.ctoTimeoutMs ?? CTO_TIMEOUT_MS;
+    let result: TriageSessionResult;
+    try {
+      const settings = this.d.settings();
+      const issue = run && !this.onProject(run) ? await this.d.tracker.issue(run.issue).catch(() => null) : null;
+      const prompt = fillPrompt(role.prompt, await this.ctoVars(now, run, role, issue, this.ctoContext(now, run, stuck)));
+      const agent = this.agentOf(role.agent ?? null);
+      // A card on no run has no checkout: the session reads through gh from an empty folder of its own.
+      const where = run ?? { id: `card-${card.id}`, workdir: join(this.d.dataDir, "no-checkout") };
+      const account = await this.triageAccount(agent, role, where.workdir);
+      const session = (this.d.ctoSession ?? triageSession)({
+        agent,
+        run: where,
+        role,
+        prompt,
+        permissions: settings.permissions,
+        model: agent.kind === "claude" ? (account ? this.bedrockModelFor(role.model, null) : claudeLaunchModel({ role: role.model, base: settings.model })) : (role.model ?? settings.model),
+        env: { ...this.d.env(where.id), ...accountEnv(account) },
+        guardCommand: this.d.guardCommand,
+        envFile: this.d.envFile?.() ?? null,
+        closedDirs: [join(this.d.dataDir, "runs"), join(this.d.dataDir, "hr"), join(this.d.dataDir, "pm")],
+        ...(settings.hosts?.length ? { hosts: settings.hosts } : {}),
+        ...(this.d.tmpRoot ? { tmp: this.d.tmpRoot } : {}),
+        timeoutMs,
+        maxTurns: CTO_TURNS,
+        label: "cto",
+      });
+      let timer: NodeJS.Timeout | undefined;
+      result = await Promise.race([session, new Promise<TriageSessionResult>((resolve) => (timer = setTimeout(() => resolve({ error: `no answer in ${Math.round(timeoutMs / 1000)} s` }), timeoutMs)))]).finally(() => clearTimeout(timer));
+    } catch (e) {
+      result = { error: String((e as Error)?.message ?? e) };
+    }
+    // The session's tokens are the run's, as a transcript's are; a card on no run keeps them on its record alone.
+    const usage = "text" in result ? (result.usage ?? null) : null;
+    if (usage && run) db.recordUsage(run.id, { source: `cto-${card.id}`, model: usage.model ?? role.model, input: usage.input, output: usage.output, cacheRead: usage.cacheRead, cacheWrite: usage.cacheWrite });
+    const tokens = usage ? { tokens: { input: usage.input, output: usage.output, cacheRead: usage.cacheRead, cacheWrite: usage.cacheWrite } } : {};
+    now = pending();
+    if (!now) return;
+    if ("error" in result) return fail(now, result.error);
+    const verdict = parseCtoVerdict(run ? this.clean(run, result.text) : result.text);
+    if (!verdict) return fail(now, "no verdict on the session's last line");
+    const ctx = this.ctoContext(now, run, stuck);
+    let action = checkCto(verdict, now, ctx);
+    // Waits, as triage's: only a builder's or a planner's card parks its issue, and only on open work of the project.
+    let probe: Probe | null = null;
+    if (action.do === "waits") {
+      const ref = workRef(action.on);
+      const parks = !!run && !this.onProject(run) && ["build", "plan"].includes(this.placeOfRun(run) ?? "");
+      probe = parks && ref ? await this.resolveWait(run!, ref) : null;
+      if (!probe) action = { do: "escalate", why: parks ? `waits on ${action.on}, which is not open work of this project` : "only a builder's or a planner's card parks its issue", crosses: "unsure" };
+      now = pending();
+      if (!now) return;
+    }
+    const at = Date.now();
+    const why = verdict.why ? ` (${verdict.why})` : "";
+    if (action.do === "escalate") {
+      // The CTO's one line and choices are the card's where triage wrote none and they fit, as a triage question's would.
+      const asQuestion = { verdict: "question" as const, line: verdict.line, answer: null, choices: verdict.choices, why: verdict.why };
+      const rewrite = now.triage !== "question" && (now.kind === "ask" || now.kind === "blocked") && verdict.line && checkVerdict(asQuestion, now, ctx.live) === null ? { ...rewritten(now, asQuestion), before: now.before ?? { question: now.question, detail: now.detail, choices: now.choices } } : {};
+      this.ctoEvent(run, "cto.escalated", `${now.kind}: ${action.why} · ${crossesWords(action.crosses)} is the owner's`);
+      return this.ctoRelease(now, run, ctoRecord(verdict, "escalated", at, { why: action.why, crosses: action.crosses, ...tokens }), rewrite);
+    }
+    const pattern = verdict.pattern || null;
+    if (action.do === "note") {
+      db.ctoCard(now.id, ctoRecord(verdict, "note", at, { answer: null, ...tokens }), { open: false, pattern });
+      db.closeCard(now.id, "dismissed", verdict.line);
+      this.ctoEvent(run, "cto.decided", `${now.kind}: ${verdict.line}${why}`);
+      this.d.changed();
+      return;
+    }
+    if (action.do === "waits") {
+      const what = probeText(probe!);
+      const kept = now;
+      const parked = await this.parkRun(run!, probe!, "cto", () => {
+        db.ctoCard(kept.id, ctoRecord(verdict, "waits", at, { answer: `waits for ${what}`, ...tokens }), { open: false, pattern });
+        db.closeCard(kept.id, "dismissed", `${PARKED}waits for ${what}`);
+        this.ctoEvent(run, "cto.decided", `${kept.kind}: waits for ${what}: ${verdict.line}${why}`);
+        this.d.changed();
+      });
+      if (!parked && pending()) fail(kept, `waits for ${what}, but the tracker did not park the issue`);
+      return;
+    }
+    // Decided: the card opens and is answered at once through the owner's own path, so the decision does what their click would and nothing else.
+    const record = ctoRecord(verdict, "decided", at, { answer: action.label, ...tokens });
+    if (!db.ctoCard(now.id, record, { open: true, pattern })) return;
+    let refused: string | null = null;
+    try {
+      await this.answer(now.id, action.option !== undefined ? { option: action.option } : { text: action.text! }, "cto");
+    } catch (e) {
+      refused = String((e as Error)?.message ?? e);
+    }
+    const after = db.getCard(now.id);
+    if (refused !== null || after?.status === "open") {
+      const said = `the CTO's decision "${firstLine(action.label, 80)}" could not be applied${refused ? `: ${refused}` : ""}`;
+      db.setCto(now.id, { ...record, verdict: "escalated", why: said, crosses: "unsure" });
+      this.ctoEvent(run, "cto.escalated", `${now.kind}: ${said}`);
+      this.d.changed();
+      if (after?.status === "open") run ? this.notify(after, run) : this.notifyStuck(after);
+      return;
+    }
+    this.ctoEvent(run, "cto.decided", `${now.kind}: ${verdict.line} → ${firstLine(action.label, 80)}${why}`);
+    this.d.changed();
+  }
+
+  /** What the role on escalations is told: triage's placeholders, the card with its choices by index, why it came this far and the CTO's own past decisions. */
+  private async ctoVars(card: Card, run: Run | null, role: Role, issue: Issue | null, ctx: CtoContext): Promise<Record<PlaceholderName, string | number>> {
+    const { db, project } = this.d;
+    const triaged = TRIAGED.includes(card.kind) && card.triage !== null;
+    const own = { card: ctoCardText(card, ctx, run?.role ?? null), escalation: escalationText(card, triaged), decisions: decisionsText(db.decisions([project], { kind: card.kind, limit: 20 })) };
+    if (run) return { ...(await this.triageVars(card, run, role, issue)), ...own };
+    return {
+      ask: this.agentOf(role.agent ?? null).ask,
+      lane: "",
+      lanes: lanesText(this.lanes()),
+      stack: "",
+      event: "",
+      issues: "",
+      goal: this.goal() || "(no goal yet)",
+      ...planWords(this.d.tracker.kind, ""),
+      number: "",
+      issue: "(the project)",
+      title: firstLine(card.question, 160),
+      body: "(a card on no run: the project's own question)",
+      url: "",
+      repo: project,
+      branch: this.d.baseBranch,
+      base: this.d.baseBranch,
+      pr: "",
+      feed: "(no run)",
+      message: "(none)",
+      checks: "(no pull request)",
+      refs: "(not read here: the card is on no run; the card's own text says where each issue stands)",
+      answers: answersText(db.pastAnswers(project, card.kind)),
+      rules: this.learn.promptRules(card.kind),
+      ...own,
+    };
+  }
+
+  /** The decisions made for the owner on this project, newest first, each with its run (for the board's list). */
+  decisions(limit = 100): Array<Card & { run: Run | null }> {
+    return this.d.db.decisions([this.d.project], { limit }).map((c) => ({ ...c, run: c.run_id ? this.d.db.getRun(c.run_id) : null }));
+  }
+
+  /**
+   * The owner overrules a decision the CTO made for them, with their own answer (one of the card's
+   * choices, or words). The answer is recorded on the card, which makes it a precedent for triage
+   * and the CTO as any answer of theirs is, and counts against a confirmed rule on the card's
+   * pattern. A run still live on the card's issue is told it as a follow-up; when none is, or its
+   * pull request merged, nothing can be changed any more and the result says so plainly.
+   */
+  async overrule(cardId: number, a: { option?: number; text?: string }): Promise<{ sent: boolean; late: string | null }> {
+    const { db, project } = this.d;
+    const card = db.getCard(cardId);
+    if (!card || card.project !== project || !isDecision(card)) throw new Error("this card was not decided by the CTO");
+    if (card.cto!.overruled) throw new Error("you already overruled this decision");
+    const choices = card.before?.choices.length ? card.before.choices : card.choices;
+    const answer = (a.option !== undefined ? choices[a.option]?.label : a.text?.trim()) ?? "";
+    if (!answer) throw new Error("give your own answer: one of the card's choices, or a few words");
+    const run = card.run_id ? db.getRun(card.run_id) : null;
+    const question = card.before?.question ?? card.question;
+    const decided = card.cto!.answer ?? card.cto!.line;
+    // The run the decision went to, or the one it started on the issue since.
+    const live = run ? (LIVE.includes(run.status) ? run : (db.liveRuns(project).find((r) => r.issue === run.issue && r.started_at >= card.cto!.at) ?? null)) : null;
+    const pr = run?.pr != null ? await this.d.codeHost.pr(run.pr).catch(() => null) : null;
+    let sent = false;
+    let late: string | null = null;
+    if (pr?.state === "merged") late = `pull request #${pr.number} is already merged: nothing can be changed here any more`;
+    else if (!live) late = run ? `the ${run.role}'s run has ended: nothing is running to change` : "the decision was already applied and no run waits on it";
+    else {
+      try {
+        await this.reply(live.id, overruleText(question, decided, answer), "owner");
+        sent = true;
+      } catch (e) {
+        late = `the ${live.role}'s session could not be told: ${String((e as Error)?.message ?? e)}`;
+      }
+    }
+    if (late) late = `${late}. Your answer is kept, and triage and the CTO follow it next time.`;
+    db.overruleCard(card.id, answer, { ...card.cto!, overruled: { answer, at: Date.now(), sent, late } });
+    const said = `${card.kind}: overruled the CTO's "${firstLine(decided, 80)}" with "${firstLine(answer, 80)}"${sent ? `: told to the ${live!.role}'s session` : `: ${late}`}`.slice(0, 300);
+    if (run) this.event(run, "owner", "cto.overruled", said);
+    else db.addEvent(project, null, "owner", "cto.overruled", said);
+    if (card.pattern) this.learn.answered(card, answer);
+    this.d.changed();
+    return { sent, late };
   }
 
   /**
@@ -5381,6 +5775,30 @@ export class RunManager {
    * card as written, with a `triage.failed` event. A card closed meanwhile (its run finished) is left.
    */
   private async triage(card: Card, run: Run, role: Role): Promise<void> {
+    this.reading.add(card.id);
+    try {
+      await this.triageRead(card, run, role);
+    } finally {
+      this.reading.delete(card.id);
+    }
+  }
+
+  /**
+   * Triage is done with a card that goes on to the owner: its verdict is written on it, then the CTO
+   * reads it when it may decide it (the card stays pending meanwhile), else it opens and the
+   * notifiers are told.
+   */
+  private passOn(card: Card, run: Run, t: { triage: TriageVerdict; question?: string; choices?: Choice[]; before?: Card["before"]; pattern?: string | null }): void {
+    const next = { ...card, ...(t.question !== undefined ? { question: t.question } : {}), ...(t.choices ? { choices: t.choices } : {}), before: t.before ?? null, pattern: t.pattern ?? null, triage: t.triage };
+    const cto = this.ctoTakes(next, run);
+    const written = this.d.db.triageCard(card.id, t, !!cto);
+    this.d.changed();
+    if (!written) return;
+    if (cto) void this.cto(written, run, cto);
+    else this.notify(written, run);
+  }
+
+  private async triageRead(card: Card, run: Run, role: Role): Promise<void> {
     const { db } = this.d;
     const timeoutMs = this.d.triageTimeoutMs ?? TRIAGE_TIMEOUT_MS;
     let result: TriageSessionResult;
@@ -5430,10 +5848,8 @@ export class RunManager {
       if (db.getCard(card.id)?.status !== "pending") return;
     }
     if (refused !== null || !verdict) {
-      const opened = db.triageCard(card.id, { triage: "failed" });
       this.event(run, "triage", "triage.failed", `${card.kind}: ${refused ?? "no verdict"}`.slice(0, 300));
-      this.d.changed();
-      if (opened) this.notify(opened, run);
+      this.passOn(card, run, { triage: "failed" });
       return;
     }
     const before = { question: card.question, detail: card.detail, choices: card.choices };
@@ -5458,16 +5874,12 @@ export class RunManager {
         this.d.changed();
       });
       if (!parked) {
-        const opened = db.triageCard(card.id, { triage: "failed" });
         this.event(run, "triage", "triage.failed", `${card.kind}: waits for ${what}, but the tracker did not park the issue`.slice(0, 300));
-        this.d.changed();
-        if (opened) this.notify(opened, run);
+        this.passOn(card, run, { triage: "failed" });
       }
     } else {
-      const opened = db.triageCard(card.id, { triage: "question", ...rewritten(card, verdict), before, pattern: verdict.pattern });
       this.event(run, "triage", "triage.question", `${card.kind}: ${verdict.line}`.slice(0, 300));
-      this.d.changed();
-      if (opened) this.notify(opened, run);
+      this.passOn(card, run, { triage: "question", ...rewritten(card, verdict), before, pattern: verdict.pattern });
     }
   }
 
@@ -5498,8 +5910,11 @@ export class RunManager {
       feed: feedText(db.runEvents(run.id, 60)),
       message: messageText(fresh),
       checks: checksText(pr, this.d.baseBranch, run.pr),
+      refs: refsLine(await this.workStates(run, refsIn(`${card.question}\n${card.detail ?? ""}`).filter((r) => r.kind !== "issue" || r.id !== run.issue))),
       answers: answersText(db.pastAnswers(project, card.kind)),
       rules: this.learn.promptRules(card.kind),
+      escalation: "",
+      decisions: "",
     };
   }
 
@@ -5596,7 +6011,10 @@ export class RunManager {
     const dismissed = (before.dismissed ?? []).filter((id) => missing.includes(id));
     const ask = seenBefore(withoutBlockers(all, dismissed), before.seen);
     const kept = before.card != null ? db.getCard(before.card) : null;
-    let card = kept?.status === "open" ? kept : null;
+    // One the CTO still reads is the card too: it is neither opened again nor written again meanwhile.
+    const reading = kept?.status === "pending";
+    let card = kept?.status === "open" || reading ? kept : null;
+    let cto: Role | null = null;
     const next: BlockersState = { seen: all, ...(dismissed.length ? { dismissed } : {}) };
     if (!Object.keys(ask).length) {
       if (card) {
@@ -5607,16 +6025,21 @@ export class RunManager {
       }
     } else {
       let phoned = !!card && !!before.phoned;
-      if (!card) card = await this.openBlockers(ask, stuck);
-      else if (before.stale || !samePairs(ask, before.asked ?? {})) card = await this.rewriteBlockers(card, ask, stuck);
-      if (!phoned && now - card.ts >= STUCK_PHONE_MS) {
+      if (!card) {
+        card = await this.openBlockers(ask, stuck);
+        if (card.status === "pending") cto = this.ctoRole();
+      } else if (!reading && (before.stale || !samePairs(ask, before.asked ?? {}))) card = await this.rewriteBlockers(card, ask, stuck);
+      // Nothing reaches the phone while the CTO reads it.
+      if (card.status === "open" && !phoned && now - card.ts >= STUCK_PHONE_MS) {
         phoned = true;
         this.notifyStuck(card);
       }
-      Object.assign(next, { card: card.id, asked: ask, ...(phoned ? { phoned } : {}) });
+      Object.assign(next, { card: card.id, asked: reading ? (before.asked ?? ask) : ask, ...(phoned ? { phoned } : {}) });
     }
     const json = JSON.stringify(next);
     if (json !== db.setting(key)) db.setSetting(key, json);
+    // Once the setting names the card, so the CTO's answer finds what it covers.
+    if (cto && card) void this.cto(card, null, cto, "blockers");
   }
 
   /**
@@ -5651,24 +6074,34 @@ export class RunManager {
     return state;
   }
 
-  /** What the one question says of these pairs: the waiting issues' titles from the plan, the blockers' read from the tracker when it has them. */
+  /**
+   * What the one question says of these pairs: the waiting issues' titles from the plan, the blockers' read from the
+   * tracker when it has them, and which of them carry a label no agent takes (`tracker.skipLabels`): the owner's own.
+   */
   private async blockersText(pairs: Pairs, stuck: Stuck[]): Promise<{ question: string; detail: string; choices: Choice[] }> {
     const about: About = Object.fromEntries(stuck.map((s) => [s.issue.id, { title: s.issue.title, url: s.issue.url }]));
+    const skip = this.d.issueLabels?.().skipLabels ?? [];
+    const own: Own = {};
     for (const id of blockersIn(pairs)) {
-      const issue = about[id] ? null : await this.d.tracker.issue(id).catch(() => null);
-      if (issue) about[id] = { title: issue.title, url: issue.url };
+      const issue = await this.d.tracker.issue(id).catch(() => null);
+      if (!issue) continue;
+      about[id] ??= { title: issue.title, url: issue.url };
+      const label = skipLabel(issue, skip);
+      if (label) own[id] = label;
     }
-    const text = blockersCardText(pairs, about, !!this.roleAt("plan"));
+    const text = blockersCardText(pairs, about, !!this.roleAt("plan"), own);
     return { question: text.question.slice(0, 600), detail: text.detail, choices: [...text.choices, WAIT_CHOICE] };
   }
 
   /** Opens the one card, on no run and no issue. */
   private async openBlockers(pairs: Pairs, stuck: Stuck[]): Promise<Card> {
     const { question, detail, choices } = await this.blockersText(pairs, stuck);
-    const card = this.d.db.openCard({ project: this.d.project, run_id: null, issue: null, kind: "stuck", question, detail, choices, replace: false });
+    // The CTO reads it first when it may decide it (`stuck` starts it once the setting names the card): pending, it reaches nobody yet.
+    const cto = this.ctoTakes({ kind: "stuck", question, choices, run_id: null }, null, "blockers");
+    const card = this.d.db.openCard({ project: this.d.project, run_id: null, issue: null, kind: "stuck", question, detail, choices, replace: false, status: cto ? "pending" : "open" });
     this.d.db.addEvent(this.d.project, null, "shogun", "card", `stuck: ${question.replace("\n", ": ")}`.slice(0, 300));
     this.d.changed();
-    this.notifyStuck(card);
+    if (!cto) this.notifyStuck(card);
     return card;
   }
 
@@ -5714,15 +6147,24 @@ export class RunManager {
       for (const issue of issues) {
         const skipKey = `${project}:${UNBLOCK}${issue}`;
         db.setSetting(skipKey, JSON.stringify([...new Set([...(JSON.parse(db.setting(skipKey) ?? "[]") as string[]), ...pairs[issue]!])]));
-        db.addEvent(project, null, by, "issues.unblock", `${issueRef(issue)} no longer waits for ${pairs[issue]!.map(issueRef).join(", ")}: the owner skipped the wait`);
+        db.addEvent(project, null, by, "issues.unblock", `${issueRef(issue)} no longer waits for ${pairs[issue]!.map(issueRef).join(", ")}: ${by === "cto" ? "the CTO skipped the wait for the owner" : "the owner skipped the wait"}`);
       }
       label = choice.label;
     } else {
       const to = choice.label.startsWith("plan") ? "plan" : "ready";
-      const groups = groupBlockers(pairs);
+      // Read again at the answer: a blocker no agent takes (a skip label) is never queued, whatever the card offered.
+      const skip = this.d.issueLabels?.().skipLabels ?? [];
+      const own: Own = {};
+      for (const id of skip.length ? blockersIn(pairs) : []) {
+        const blocker = await this.d.tracker.issue(id).catch(() => null);
+        const held = blocker ? skipLabel(blocker, skip) : null;
+        if (held) own[id] = held;
+      }
+      const groups = groupBlockers(queueable(pairs, own));
+      if (!groups.length) throw new Error(`${refsText(Object.keys(own))} ${Object.keys(own).length === 1 ? "is" : "are"} yours to do: no agent takes an issue labelled ${[...new Set(Object.values(own))].join(", ")}. Do it, or skip the wait`);
       for (const g of groups) {
         const holds = `${refsText(g.issues)} ${g.issues.length === 1 ? "waits" : "wait"} for it`;
-        await this.d.tracker.mark(g.blocker, to, to === "plan" ? `The owner queued this issue to plan from shogun-flow's inbox: ${holds}, and a planner writes it up first.` : `The owner queued this issue to build from shogun-flow's inbox: ${holds}.`);
+        await this.d.tracker.mark(g.blocker, to, to === "plan" ? `${deciderOf(by)} queued this issue to plan from shogun-flow's inbox: ${holds}, and a planner writes it up first.` : `${deciderOf(by)} queued this issue to build from shogun-flow's inbox: ${holds}.`);
       }
       db.addEvent(project, null, by, "issues.mark", `queued ${groups.map((g) => issueRef(g.blocker)).join(", ")} to ${to === "plan" ? "plan" : "build"}: ${refsText(issues)} ${issues.length === 1 ? "waits" : "wait"} for ${groups.length === 1 ? "it" : "them"}`.slice(0, 300));
       label = choice.label;
@@ -6044,6 +6486,75 @@ export class RunManager {
     const ref = waitOf(reason, run.issue);
     const probe = ref ? await this.resolveWait(run, ref) : null;
     return probe ? this.parkRun(run, probe, "shogun") : false;
+  }
+
+  /**
+   * Where each piece of work stands for a run (`WorkState`): the run's own issue, one merged by a run here or
+   * closed in the tracker (`Tracker.issue`) is no wait, nor is the open issue the run's issue is a sub-issue of
+   * (`Tracker.open`'s `openChildren`, the read every pass shares). A read that fails is `unknown`, never done.
+   */
+  async workStates(run: Run, refs: Array<Exclude<WorkRef, { kind: "base" }>>): Promise<WorkState[]> {
+    const prState = async (n: number): Promise<WorkState> => {
+      const pr = await this.d.codeHost.pr(n).catch(() => null);
+      return { ref: `PR #${n}`, is: !pr ? "unknown" : pr.state === "merged" ? "done" : "open", ...(pr ? { state: pr.state } : {}) };
+    };
+    let open: Issue[] | null | undefined;
+    const out: WorkState[] = [];
+    for (const ref of refs) {
+      if (ref.kind === "pr") {
+        out.push(await prState(ref.pr));
+        continue;
+      }
+      const shown = issueRef(ref.id);
+      if (ref.id === run.issue) {
+        out.push({ ref: shown, is: "own" });
+        continue;
+      }
+      const issue = await this.d.tracker.issue(ref.id).catch(() => null);
+      const pr = issue ? pullRequestNumber(issue) : /^\d+$/.test(ref.id) && !issue ? Number(ref.id) : null;
+      if (pr != null) {
+        out.push({ ...(await prState(pr)), ref: shown });
+        continue;
+      }
+      const state = issue?.state ? { state: issue.state } : {};
+      if (issue?.closed) {
+        out.push({ ref: shown, is: "done", ...state, ...(issue.closedAt ? { closedAt: issue.closedAt } : {}) });
+      } else if (this.d.db.issueRuns(this.d.project, ref.id).some((r) => r.merged_at != null)) {
+        out.push({ ref: shown, is: "done", state: "merged here" });
+      } else if (!issue || issue.closed === undefined) {
+        out.push({ ref: shown, is: "unknown" });
+      } else {
+        if (open === undefined) open = await this.d.tracker.open().catch(() => null);
+        const parent = open?.find((i) => i.id === ref.id)?.openChildren?.includes(run.issue);
+        out.push({ ref: shown, is: parent ? "parent" : "open", ...state });
+      }
+    }
+    return out;
+  }
+
+  /**
+   * A builder's `BLOCKED` line that only waits (`waitList`) for work that is no wait any more (`waitOver`: done in
+   * the tracker, merged, or only its own issue's parent): its session is told so in the owner's words (`overText`)
+   * and goes back to work, a `wait.over` event and no card. Told once for the same words: a builder that says
+   * it again gets its card. False when it names other work, the tracker cannot say, or the session was not told.
+   */
+  private async waitIsOver(run: Run, reason: string): Promise<boolean> {
+    const refs = waitList(reason);
+    if (!refs) return false;
+    const states = await this.workStates(run, refs);
+    if (!waitOver(states)) return false;
+    const words = overWords(states);
+    if (this.d.db.latestEvent(run.id, ["wait.over"])?.summary.startsWith(`${words}:`)) return false;
+    try {
+      await this.d.sessions.sendText(run.session, overText(states, this.d.baseBranch), this.agentOf(run.agent).typing);
+    } catch {
+      return false;
+    }
+    this.idleSince.delete(run.id);
+    this.nudges.delete(run.id);
+    this.setStatus(run, "working");
+    this.event(run, "shogun", "wait.over", `${words}: the ${run.role}'s session is told to build on ${this.d.baseBranch}`.slice(0, 300));
+    return true;
   }
 
   /**

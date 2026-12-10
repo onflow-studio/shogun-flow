@@ -106,6 +106,18 @@ describe("a command of a pass", () => {
     expect(beats).toBe(6);
   });
 
+  it("never reads a command that ended with 0 on its time limit as one that answered nothing", async () => {
+    // It ends cleanly when asked to: no answer, and no success either.
+    const asked = await exec("sh", ["-c", "trap 'exit 0' TERM; sleep 30 & wait"], "/tmp", 200);
+    expect(asked).toMatchObject({ code: 1, stdout: "" });
+    expect(asked.stderr).toMatch(/^Command failed: sh .* in tmp: it was ended after 0\.2 s$/);
+    // It answered and ended with 0 while the daemon was too busy to read it, past its limit: what was not read is no empty answer.
+    const busy = exec("sh", ["-c", "echo hello"], undefined, 100);
+    const until = Date.now() + 400;
+    while (Date.now() < until);
+    expect(await busy).toMatchObject({ code: 1, stderr: "Command failed: sh echo hello: it was ended after 0.1 s" });
+  });
+
   it("ends a cancelled pass at a tmux call too, an empty screen never read off a killed one", async () => {
     const tmux = new Tmux(`sf-test-none-${process.pid}`);
     // No server on the socket (or no tmux at all): an empty screen while the pass is at work.

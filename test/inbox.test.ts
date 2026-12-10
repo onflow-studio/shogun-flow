@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 import type { Card, Run } from "../src/core/types.ts";
 import type { MergeItem } from "../src/web/api.ts";
 import { holdOf, inboxItem, inboxView, ownerAsk, words } from "../src/inbox.ts";
+import { baseCardText, RERUN_HELD } from "../src/core/base.ts";
 import { messageTail } from "../src/core/outcome.ts";
 import { SECOND_CHANGES } from "../src/trust.ts";
 import { taskChoices, taskText } from "../src/core/tasks.ts";
@@ -277,6 +278,20 @@ describe("a stuck issue's card, on no run", () => {
       needs: "Queue #331 too, plan it first, or skip the wait: nothing there moves until you do.",
       message: "#331 Add the gadget\nhttps://example.com/acme/widgets/issues/331\nholds up:\n- #204 Fix the widget\n- #205 Paint the widget",
     });
+  });
+
+  it("the red base's card says its pull requests go on by themselves, its one choice only asking sooner", () => {
+    const text = baseCardText("main", ["test"], [{ pr: 41, title: "Add a health endpoint" }, { pr: 44, title: "Paint the widget" }], "https://example.com/acme/widgets/commit/1f3a9c0");
+    const item = inboxItem(card("stuck", text.question, { run_id: null, run: null, issue: null, detail: text.detail, choices: [{ label: RERUN_HELD }] }));
+    expect(item).toMatchObject({
+      verb: "DECIDE",
+      group: "decisions",
+      title: "main is red on test",
+      what: "pull requests #41, #44 wait for main to be green on test",
+      needs: "Run their checks again now, or leave it: they go on by themselves once the base is green.",
+      dismiss: "dismiss: leave it waiting",
+    });
+    expect(item.needs).not.toContain("until you do");
   });
 
   it("is a decision titled by the issue, with its address, what it waits for and the choices as what it needs", () => {
