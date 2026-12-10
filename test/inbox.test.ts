@@ -258,6 +258,27 @@ describe("a stuck issue's card, on no run", () => {
       choices: [{ label: "queue #331 too" }, { label: "plan it first" }, { label: "skip the wait" }],
     });
 
+  it("the one card on unqueued blockers, on no issue, is titled by what is missing and says who waits", () => {
+    const item = inboxItem(
+      card("stuck", "Waiting on #331, which isn't queued\n#204 and #205 wait for it. Queue it too, plan it first, or skip the wait?", {
+        run_id: null,
+        run: null,
+        issue: null,
+        detail: "#331 Add the gadget\nhttps://example.com/acme/widgets/issues/331\nholds up:\n- #204 Fix the widget\n- #205 Paint the widget",
+        choices: [{ label: "queue #331 too" }, { label: "plan it first" }, { label: "skip the wait" }],
+      }),
+    );
+    expect(item).toMatchObject({
+      verb: "DECIDE",
+      group: "decisions",
+      title: "Waiting on #331, which isn't queued",
+      issue: null,
+      what: "#204 and #205 wait for it",
+      needs: "Queue #331 too, plan it first, or skip the wait: nothing there moves until you do.",
+      message: "#331 Add the gadget\nhttps://example.com/acme/widgets/issues/331\nholds up:\n- #204 Fix the widget\n- #205 Paint the widget",
+    });
+  });
+
   it("is a decision titled by the issue, with its address, what it waits for and the choices as what it needs", () => {
     const item = inboxItem(stuck());
     expect(item).toMatchObject({

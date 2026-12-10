@@ -14,6 +14,7 @@ import { BASE_FIX, baseIssue, failsOnBase, short } from "./base.ts";
 import { DEPLOY_WINDOW_MS, deployChanges, type DeployWord, failedAfterDeploy, shippedView, spanWords } from "./deploys.ts";
 import { span, WAKE_GRACE_MS } from "./clock.ts";
 import { type Db, TOUCH_TYPES } from "./db.ts";
+import { type About, blockersCardText, blockersIn, groupBlockers, type Pairs, pairsOf, refsText, samePairs, seenBefore, withoutBlockers, withoutIssue } from "./blockers.ts";
 import { type Parts, skipLabel, STUCK_PHONE_MS, type Stuck } from "./dispatcher.ts";
 import { stackText, type Stack } from "./stack.ts";
 import { type Lane, type LaneHold, laneHeld, lanesOf, lanesText, laneText, lanesTouched, matchPath } from "./lanes.ts";
@@ -36,7 +37,7 @@ import { dueSlot, heldBy, issuesText, onClock, onlyIssues } from "./schedule.ts"
 import { type Tier, type TierPick, type TierTable, bedrockLaunchModel, claudeLaunchModel, claudeModelMatches, offersModel, tierLaunch, tierOf, unknownModelLine } from "./tiers.ts";
 import { bedrockSpend, readBedrockThrottle } from "./bedrock.ts";
 import { KEEP_METRICS_MS } from "./metrics.ts";
-import { autoAccepts, BODY_MAX, fileRefusal, type IssueProposal, parseBriefing, parseGoal, parseProposals, PROPOSAL_CHOICES, proposalCardText, proposalKeyOf, proposalPattern, withRank } from "./proposals.ts";
+import { autoAccepts, BODY_MAX, fileRefusal, type IssueProposal, lapsed, SUGGESTION_LAPSE_MS, parseBriefing, parseGoal, parseProposals, PROPOSAL_CHOICES, proposalCardText, proposalKeyOf, proposalPattern, withRank } from "./proposals.ts";
 import { HUMAN_TASK, isHumanTask, taskChoices, taskLeftKey, taskSync, taskText } from "./tasks.ts";
 import { answersText, cardText, checkVerdict, checksText, feedText, fitted, messageText, parseVerdict, REPORT_RULES, rewritten, TRIAGE_TIMEOUT_MS, TRIAGED, triageSession, type TriageSessionOptions, type TriageSessionResult } from "./triage.ts";
 import type { Attribution } from "./attribution.ts";
@@ -210,8 +211,10 @@ const AFTER_MERGE_MS = 86_400_000;
 const PLAN_CHOICES: Choice[] = [{ label: "build it", description: "the issue is labelled ready and a builder takes it" }, { label: "not now", description: "the issue stays as it is" }];
 /** A pull request gets one ci-fixer run in this long; red again within it is the owner's. */
 const FIX_EVERY_MS = 86_400_000;
-/** The dispatcher's question on a ready issue stuck on blockers nobody queued: `<project>:stuck:<issue>` keeps what it saw (`StuckState`). */
+/** What an older build kept per stuck issue, `<project>:stuck:<issue>`: folded into the one question once (`foldStuckCards`). */
 const STUCK = "stuck:";
+/** The dispatcher's one question on the ready issues stuck on blockers nobody queued, `<project>:blockers.asked` (`BlockersState`). */
+const ASKED = "blockers.asked";
 /** The blockers an issue no longer waits for, `<project>:unblock:<issue>`: the owner skipped the wait. */
 const UNBLOCK = "unblock:";
 /** A part of a queued issue the run manager queued, or chose not to: `<project>:parts:<id>`. */
@@ -224,11 +227,18 @@ const WATCH = "watch:";
 const BLOCKER = "blocker:";
 /** The stuck card's last choice: the owner types what to wait for. */
 const WAIT_CHOICE: Choice = { label: "wait for…", description: "type it below: wait until 2026-10-20, or wait for #41, PR #41, https://…, pkg@1.2.3, owner/repo#12, owner/repo PR 34; shogun-flow probes it and queues the issue again when it clears", takesText: true };
-/** What the dispatcher saw of a stuck issue: its blockers, the card once asked, and whether the phone was told. */
-interface StuckState {
-  blockers: string[];
+/**
+ * The project's one question on those issues: the pairs the last pass saw (`seen`), the open card and the
+ * pairs it covers (`asked`), whether the phone was told, the blockers whose card the owner dismissed, and
+ * `stale` once an answer for one issue left the card's words behind what it covers.
+ */
+interface BlockersState {
+  seen: Pairs;
   card?: number;
+  asked?: Pairs;
   phoned?: boolean;
+  dismissed?: string[];
+  stale?: boolean;
 }
 /** How the outcome of a run whose session never started begins. */
 const NOT_STARTED = "the session did not start";
@@ -3011,12 +3021,19 @@ export class RunManager {
         else this.d.db.addEvent(this.d.project, null, by, "proposal.failed", summary);
         continue;
       }
+      const issue = p.issue ? await this.d.tracker.issue(p.issue).catch(() => null) : null;
+      const { question, detail } = proposalCardText(p, issue?.title ?? null);
+      // What the owner rejected does not come back in the same words.
+      if (this.d.db.suggestionRejected(this.d.project, question)) {
+        const summary = `${p.what} was not suggested again: the owner rejected it`.slice(0, 300);
+        if (run) this.event(run, "shogun", "proposal.skipped", summary);
+        else this.d.db.addEvent(this.d.project, null, by, "proposal.skipped", summary);
+        continue;
+      }
       for (const open of this.proposals().filter((x) => proposalKeyOf(x.proposal) === proposalKeyOf(p))) {
         this.d.db.closeCard(open.card.id, "dismissed", "replaced");
         this.d.db.deleteSetting(this.proposalKey(open.card.id));
       }
-      const issue = p.issue ? await this.d.tracker.issue(p.issue).catch(() => null) : null;
-      const { question, detail } = proposalCardText(p, issue?.title ?? null);
       const card = this.d.db.openCard({ project: this.d.project, run_id: run?.id ?? null, issue: p.issue || null, kind: "suggestion", question, detail, choices: PROPOSAL_CHOICES, recommended: 0, replace: false });
       this.d.db.setSetting(this.proposalKey(card.id), JSON.stringify(p));
       const summary = `${run?.role ?? by} proposes to ${p.what}: ${p.why}`.slice(0, 300);
@@ -3187,8 +3204,19 @@ export class RunManager {
     this.d.changed();
   }
 
-  /** A harmless proposal (to next, to later) two hours old is accepted on its own, unless the owner asked to be asked every time on its pattern. */
+  /**
+   * A harmless proposal (to next, to later) two hours old is accepted on its own, unless the owner asked to be asked
+   * every time on its pattern. One left unanswered for `SUGGESTION_LAPSE_MS` lapses first: closed, a
+   * `proposal.lapsed` event, nothing moved, and the product manager may make it again.
+   */
   async autoAcceptProposals(now: number): Promise<void> {
+    for (const card of this.d.db.suggestionCards(this.d.project).filter((c) => lapsed(c, now))) {
+      const proposal = this.proposalOf(card);
+      this.d.db.closeCard(card.id, "dismissed", "lapsed");
+      this.d.db.deleteSetting(this.proposalKey(card.id));
+      this.d.db.addEvent(this.d.project, card.run_id, "shogun", "proposal.lapsed", `lapsed after ${span(SUGGESTION_LAPSE_MS)} without an answer: ${proposal?.what ?? firstLine(card.question)}`.slice(0, 300));
+      this.d.changed();
+    }
     const rules = this.d.db.triageRules(this.d.project);
     const askedEveryTime = (pattern: string) => rules.some((r) => r.status === "ask" && r.pattern.trim().toLowerCase() === pattern);
     for (const { card, proposal } of this.proposals()) {
@@ -3509,9 +3537,12 @@ export class RunManager {
 
   // ---- what the owner does ----
 
-  async answer(cardId: number, a: { option?: number; text?: string }, by = "owner"): Promise<void> {
+  async answer(cardId: number, a: { option?: number; text?: string; issue?: string }, by = "owner"): Promise<void> {
     const card = this.d.db.getCard(cardId);
     if (!card || card.status !== "open") return;
+    // The one question on the issues stuck on blockers nobody queued: every issue it covers, or `issue` alone.
+    const covers = this.blockersAsked(card);
+    if (covers) return this.answerBlockers(card, covers, a, by);
     // "wait until 2026-10-20", "wait for pkg@1.2.3": the issue is parked on it, and the run, if any, stops.
     const wait = a.text ? parseWait(a.text) : null;
     if (wait && (card.kind === "stuck" || card.kind === "blocked" || card.kind === "ask")) return this.parkFrom(card, wait, a.text!, by);
@@ -3793,6 +3824,9 @@ export class RunManager {
   dismiss(cardId: number, by = "owner"): void {
     const card = this.d.db.getCard(cardId);
     if (!card || card.status !== "open") return;
+    // The blockers of a dismissed question are not asked about again while they stay missing.
+    const asked = this.blockersAsked(card);
+    if (asked) this.d.db.setSetting(`${this.d.project}:${ASKED}`, JSON.stringify({ seen: asked.seen, dismissed: [...new Set([...(asked.dismissed ?? []), ...blockersIn(asked.asked ?? {})])] }));
     this.d.db.closeCard(card.id, "dismissed", null);
     this.d.db.addEvent(card.project, card.run_id, by, "card.dismissed", card.question.slice(0, 200));
     this.d.changed();
@@ -5347,51 +5381,168 @@ export class RunManager {
   }
 
   /**
-   * Called after each dispatch pass with the plan's stuck issues (`stuckOn`). One seen stuck on
-   * two passes in a row gets a card, once: queue the blockers too, plan them first, or skip the
-   * wait. The card closes itself once the issue is no longer stuck, whichever way (the blockers
-   * queued or closed, the issue itself gone from the queue), and reaches the phone only once it
-   * is a day old (`STUCK_PHONE_MS`): the notifier is told on open, when it sends nothing for a
-   * young stuck card, and again from here once the day has passed. A card the owner dismissed is
-   * not asked again until the issue stops being stuck and gets stuck again, or its blockers change.
+   * Called after each dispatch pass with the plan's stuck issues (`stuckOn`). The project asks about
+   * them in one card, on no run and no issue: the blockers nobody queued and, under each, the issues it
+   * holds up (`blockersCardText`), with one set of choices for all of them: queue the blockers too,
+   * plan them first, or skip the wait. A wait is asked about once it was seen on two passes in a row.
+   * While the card is open it is written again in place when what is missing changes, and closes itself
+   * once nothing is. A blocker whose card the owner dismissed is not asked about again, for any issue,
+   * until it is queued or closed and goes missing anew; a wait they skipped is the `unblock` setting,
+   * which `stuckOn` already left out. The card reaches the phone only once it is a day old
+   * (`STUCK_PHONE_MS`): the notifier is told on open, when it sends nothing for a young stuck card, and
+   * again from here once the day has passed.
    */
   async stuck(stuck: Stuck[], now = Date.now()): Promise<void> {
     const { db, project } = this.d;
+    const key = `${project}:${ASKED}`;
+    const before = this.foldStuckCards() ?? (JSON.parse(db.setting(key) ?? "null") as BlockersState | null) ?? { seen: {} };
+    const all = pairsOf(stuck);
+    const missing = blockersIn(all);
+    const dismissed = (before.dismissed ?? []).filter((id) => missing.includes(id));
+    const ask = seenBefore(withoutBlockers(all, dismissed), before.seen);
+    const kept = before.card != null ? db.getCard(before.card) : null;
+    let card = kept?.status === "open" ? kept : null;
+    const next: BlockersState = { seen: all, ...(dismissed.length ? { dismissed } : {}) };
+    if (!Object.keys(ask).length) {
+      if (card) {
+        const were = Object.keys(before.asked ?? {});
+        db.closeCard(card.id, "dismissed", "no longer stuck");
+        db.addEvent(project, null, "shogun", "card.closed", `${refsText(were)} ${were.length === 1 ? "is" : "are"} no longer stuck: what ${were.length === 1 ? "it" : "they"} waited for was queued or closed`.slice(0, 300));
+        this.d.changed();
+      }
+    } else {
+      let phoned = !!card && !!before.phoned;
+      if (!card) card = await this.openBlockers(ask, stuck);
+      else if (before.stale || !samePairs(ask, before.asked ?? {})) card = await this.rewriteBlockers(card, ask, stuck);
+      if (!phoned && now - card.ts >= STUCK_PHONE_MS) {
+        phoned = true;
+        this.notifyStuck(card);
+      }
+      Object.assign(next, { card: card.id, asked: ask, ...(phoned ? { phoned } : {}) });
+    }
+    const json = JSON.stringify(next);
+    if (json !== db.setting(key)) db.setSetting(key, json);
+  }
+
+  /**
+   * The cards an older build asked issue by issue (`<project>:stuck:<issue>`), folded into the one
+   * question, once: an open one closes as replaced, one the owner dismissed keeps its blockers
+   * dismissed, and what they saw counts as seen, so the one card opens on this pass. Null when there
+   * is none.
+   */
+  private foldStuckCards(): BlockersState | null {
+    const { db, project } = this.d;
     const prefix = `${project}:${STUCK}`;
-    const seen = new Map(db.settingsLike(prefix).map((s) => [s.key.slice(prefix.length), JSON.parse(s.value) as StuckState]));
-    const still = new Set(stuck.map((s) => s.issue.id));
-    const closeOf = (state: StuckState, note: string): Card | null => {
-      const card = state.card != null ? db.getCard(state.card) : null;
-      if (card?.status !== "open") return null;
-      db.closeCard(card.id, "dismissed", note);
+    const old = db.settingsLike(prefix);
+    if (!old.length) return null;
+    const state: BlockersState = { seen: {} };
+    const dismissed = new Set<string>();
+    let closed = 0;
+    for (const s of old) {
+      const was = JSON.parse(s.value) as { blockers: string[]; card?: number };
+      const card = was.card != null ? db.getCard(was.card) : null;
+      state.seen[s.key.slice(prefix.length)] = was.blockers;
+      if (card?.status === "open") {
+        db.closeCard(card.id, "dismissed", "replaced");
+        closed++;
+      } else if (card?.status === "dismissed" && card.answer === null) for (const id of was.blockers) dismissed.add(id);
+      db.deleteSetting(s.key);
+    }
+    if (dismissed.size) state.dismissed = [...dismissed];
+    if (closed) {
+      db.addEvent(project, null, "shogun", "card.closed", `${closed} ${closed === 1 ? "card" : "cards"} on issues waiting for unqueued blockers closed: they are asked in one card`);
       this.d.changed();
-      return card;
-    };
-    for (const [issue, state] of seen) {
-      if (still.has(issue)) continue;
-      db.deleteSetting(`${prefix}${issue}`);
-      if (closeOf(state, "no longer stuck")) db.addEvent(project, null, "shogun", "card.closed", `${issueRef(issue)} is no longer stuck: what it waited for was queued or closed`);
     }
-    for (const { issue, blockers } of stuck) {
-      const key = `${prefix}${issue.id}`;
-      const state = seen.get(issue.id);
-      if (!state || state.blockers.join() !== blockers.join()) {
-        // First sighting, or other blockers now: the card, if any, is asked afresh on the next pass.
-        if (state) closeOf(state, "replaced");
-        db.setSetting(key, JSON.stringify({ blockers }));
-        continue;
-      }
-      if (state.card != null) {
-        const card = db.getCard(state.card);
-        if (card?.status === "open" && !state.phoned && now - card.ts >= STUCK_PHONE_MS) {
-          db.setSetting(key, JSON.stringify({ ...state, phoned: true }));
-          this.notifyStuck(card);
-        }
-        continue;
-      }
-      const card = await this.openStuck(issue, blockers);
-      db.setSetting(key, JSON.stringify({ blockers, card: card.id }));
+    return state;
+  }
+
+  /** What the one question says of these pairs: the waiting issues' titles from the plan, the blockers' read from the tracker when it has them. */
+  private async blockersText(pairs: Pairs, stuck: Stuck[]): Promise<{ question: string; detail: string; choices: Choice[] }> {
+    const about: About = Object.fromEntries(stuck.map((s) => [s.issue.id, { title: s.issue.title, url: s.issue.url }]));
+    for (const id of blockersIn(pairs)) {
+      const issue = about[id] ? null : await this.d.tracker.issue(id).catch(() => null);
+      if (issue) about[id] = { title: issue.title, url: issue.url };
     }
+    const text = blockersCardText(pairs, about, !!this.roleAt("plan"));
+    return { question: text.question.slice(0, 600), detail: text.detail, choices: [...text.choices, WAIT_CHOICE] };
+  }
+
+  /** Opens the one card, on no run and no issue. */
+  private async openBlockers(pairs: Pairs, stuck: Stuck[]): Promise<Card> {
+    const { question, detail, choices } = await this.blockersText(pairs, stuck);
+    const card = this.d.db.openCard({ project: this.d.project, run_id: null, issue: null, kind: "stuck", question, detail, choices, replace: false });
+    this.d.db.addEvent(this.d.project, null, "shogun", "card", `stuck: ${question.replace("\n", ": ")}`.slice(0, 300));
+    this.d.changed();
+    this.notifyStuck(card);
+    return card;
+  }
+
+  /** Writes the open card again, in place, for what is missing now: no new card, no new ping. */
+  private async rewriteBlockers(card: Card, pairs: Pairs, stuck: Stuck[]): Promise<Card> {
+    const { question, detail, choices } = await this.blockersText(pairs, stuck);
+    this.d.db.setCardText(card.id, question, detail);
+    this.d.db.setCardChoices(card.id, choices);
+    this.d.db.addEvent(this.d.project, null, "shogun", "card.updated", `stuck, now: ${question.replace("\n", ": ")}`.slice(0, 300));
+    this.d.changed();
+    return this.d.db.getCard(card.id) ?? card;
+  }
+
+  /** What the one question covers, when `card` is it. */
+  private blockersAsked(card: Card): BlockersState | null {
+    if (card.kind !== "stuck" || card.run_id || card.issue) return null;
+    const state = JSON.parse(this.d.db.setting(`${this.d.project}:${ASKED}`) ?? "null") as BlockersState | null;
+    return state?.card === card.id && state.asked ? state : null;
+  }
+
+  /**
+   * The owner's answer to the one question, applied to every issue it covers, or with `issue` to that
+   * one alone (the card then stays open for the rest and is written again on the next pass): the
+   * blockers queued to build or to plan through `Tracker.mark`, the wait skipped (`unblock`), or, on
+   * words that are a wait, each issue parked on it. A choice the tracker refuses throws, and the card
+   * stays open. What was answered must be seen stuck on two passes again before it is asked again.
+   */
+  private async answerBlockers(card: Card, state: BlockersState, a: { option?: number; text?: string; issue?: string }, by: string): Promise<void> {
+    const { db, project } = this.d;
+    const asked = state.asked ?? {};
+    if (a.issue && !asked[a.issue]) throw new Error(`${issueRef(a.issue)} is not on this card`);
+    const pairs: Pairs = a.issue ? { [a.issue]: asked[a.issue]! } : asked;
+    const issues = Object.keys(pairs);
+    const wait = a.text ? parseWait(a.text) : null;
+    const choice = a.option !== undefined ? card.choices[a.option] : undefined;
+    let label: string;
+    if (wait) {
+      for (const issue of issues) await this.park(issue, wait, by);
+      label = a.text!.trim();
+    } else if (!choice || choice.takesText) {
+      return;
+    } else if (choice.label === "skip the wait") {
+      for (const issue of issues) {
+        const skipKey = `${project}:${UNBLOCK}${issue}`;
+        db.setSetting(skipKey, JSON.stringify([...new Set([...(JSON.parse(db.setting(skipKey) ?? "[]") as string[]), ...pairs[issue]!])]));
+        db.addEvent(project, null, by, "issues.unblock", `${issueRef(issue)} no longer waits for ${pairs[issue]!.map(issueRef).join(", ")}: the owner skipped the wait`);
+      }
+      label = choice.label;
+    } else {
+      const to = choice.label.startsWith("plan") ? "plan" : "ready";
+      const groups = groupBlockers(pairs);
+      for (const g of groups) {
+        const holds = `${refsText(g.issues)} ${g.issues.length === 1 ? "waits" : "wait"} for it`;
+        await this.d.tracker.mark(g.blocker, to, to === "plan" ? `The owner queued this issue to plan from shogun-flow's inbox: ${holds}, and a planner writes it up first.` : `The owner queued this issue to build from shogun-flow's inbox: ${holds}.`);
+      }
+      db.addEvent(project, null, by, "issues.mark", `queued ${groups.map((g) => issueRef(g.blocker)).join(", ")} to ${to === "plan" ? "plan" : "build"}: ${refsText(issues)} ${issues.length === 1 ? "waits" : "wait"} for ${groups.length === 1 ? "it" : "them"}`.slice(0, 300));
+      label = choice.label;
+    }
+    const rest = a.issue ? withoutIssue(asked, a.issue) : {};
+    const key = `${project}:${ASKED}`;
+    if (Object.keys(rest).length) {
+      db.setSetting(key, JSON.stringify({ ...state, seen: withoutIssue(state.seen, a.issue!), asked: rest, stale: true }));
+      db.addEvent(project, null, by, "answer", `stuck: ${label} (${issueRef(a.issue!)})`.slice(0, 300));
+    } else {
+      db.closeCard(card.id, "answered", label);
+      db.setSetting(key, JSON.stringify({ seen: {}, ...(state.dismissed?.length ? { dismissed: state.dismissed } : {}) }));
+      db.addEvent(project, null, by, "answer", `stuck: ${label}`.slice(0, 300));
+    }
+    this.d.changed();
   }
 
   /**
@@ -5419,34 +5570,11 @@ export class RunManager {
     }
   }
 
-  /** Opens the card: the issue on its first line, the question and its choices after. The blockers' titles are read for the detail, when the tracker has them. */
-  private async openStuck(issue: Issue, blockers: string[]): Promise<Card> {
-    const one = blockers.length === 1;
-    const refs = blockers.map(issueRef).join(" and ");
-    const them = one ? "it" : "them";
-    const about = await Promise.all(blockers.map((id) => this.d.tracker.issue(id).catch(() => null)));
-    const detail = `${issue.url}\n\n${blockers.map((id, i) => (about[i] ? `${issueRef(id)} ${about[i]!.title}\n${about[i]!.url}` : issueRef(id))).join("\n\n")}`;
-    const canPlan = !!this.roleAt("plan");
-    const choices: Choice[] = [
-      { label: `queue ${refs} too`, description: `${refs} ${one ? "is" : "are"} queued to build; ${issueRef(issue.id)} starts once ${one ? "it is" : "they are"} done` },
-      ...(canPlan ? [{ label: `plan ${them} first`, description: `a planner writes ${refs} up first; the plan comes back to you to build` }] : []),
-      { label: "skip the wait", description: `${issueRef(issue.id)} starts on the next pass; ${refs} ${one ? "stays" : "stay"} as ${one ? "it is" : "they are"}` },
-      WAIT_CHOICE,
-    ];
-    const question = `${issueRef(issue.id)} ${issue.title}\nwaits for ${refs}, which ${one ? "isn't" : "aren't"} queued. Queue ${refs} too, ${canPlan ? `plan ${them} first, ` : ""}or skip the wait?`;
-    const card = this.d.db.openCard({ project: this.d.project, run_id: null, issue: issue.id, kind: "stuck", question: question.slice(0, 600), detail, choices });
-    this.d.db.addEvent(this.d.project, null, "shogun", "card", `stuck: ${question.replace("\n", ": ")}`.slice(0, 300));
-    this.d.changed();
-    this.notifyStuck(card);
-    return card;
-  }
-
   /** Tells the notifiers, which send a stuck card only once it is a day old. Not awaited: a slow send never holds the dispatch. */
   private notifyStuck(card: Card): void {
     for (const n of this.d.notifiers) void n.cardOpened(card, null).catch((e) => this.d.db.addEvent(this.d.project, null, n.kind, "notify.warn", `the stuck card was not sent: ${String((e as Error)?.message ?? e)}`.slice(0, 300)));
   }
 
-  /** The owner's choice on a stuck card. A choice the tracker refuses throws, and the card stays open. */
   // ---- the deploys: each merge followed to the run that took it live ----
 
   /**
@@ -5605,34 +5733,11 @@ export class RunManager {
     return true;
   }
 
+  /** The owner's choice on a stuck card on an issue: a failed deploy's, or a park's that waited a month. The blockers' question is `answerBlockers`. */
   private async answerStuck(card: Card, a: { option?: number; text?: string }, by: string): Promise<void> {
     if (await this.answerDeploy(card, a, by)) return;
-    const { db, project } = this.d;
-    const issue = card.issue!;
-    const park = this.parkOf(issue);
+    const park = card.issue ? this.parkOf(card.issue) : null;
     if (park?.card === card.id) return this.answerParkAsk(card, park, a, by);
-    if (a.option !== undefined && card.choices[a.option]?.takesText) return;
-    const key = `${project}:${STUCK}${issue}`;
-    const state = JSON.parse(db.setting(key) ?? "null") as StuckState | null;
-    const blockers = state?.blockers ?? [];
-    const choice = a.option !== undefined ? card.choices[a.option] : undefined;
-    if (!choice || !blockers.length) return;
-    const refs = blockers.map(issueRef).join(", ");
-    if (choice.label.startsWith("queue")) {
-      for (const id of blockers) await this.d.tracker.mark(id, "ready", `The owner queued this issue to build from shogun-flow's inbox: ${issueRef(issue)} waits for it.`);
-      db.addEvent(project, null, by, "issues.mark", `queued ${refs} to build: ${issueRef(issue)} waits for ${blockers.length === 1 ? "it" : "them"}`);
-    } else if (choice.label.startsWith("plan")) {
-      for (const id of blockers) await this.d.tracker.mark(id, "plan", `The owner queued this issue to plan from shogun-flow's inbox: ${issueRef(issue)} waits for it, and a planner writes it up first.`);
-      db.addEvent(project, null, by, "issues.mark", `queued ${refs} to plan: ${issueRef(issue)} waits for ${blockers.length === 1 ? "it" : "them"}`);
-    } else {
-      const skipKey = `${project}:${UNBLOCK}${issue}`;
-      db.setSetting(skipKey, JSON.stringify([...new Set([...(JSON.parse(db.setting(skipKey) ?? "[]") as string[]), ...blockers])]));
-      db.addEvent(project, null, by, "issues.unblock", `${issueRef(issue)} no longer waits for ${refs}: the owner skipped the wait`);
-    }
-    db.closeCard(card.id, "answered", choice.label);
-    db.deleteSetting(key);
-    db.addEvent(project, null, by, "answer", `stuck: ${choice.label}`);
-    this.d.changed();
   }
 
   /**
@@ -5682,7 +5787,6 @@ export class RunManager {
     db.closeCard(card.id, "answered", text.trim());
     if (run) this.event(run, by, "answer", `${card.kind}: ${text.trim()}`.slice(0, 300));
     else db.addEvent(project, null, by, "answer", `${card.kind}: ${text.trim()}`.slice(0, 300));
-    if (card.kind === "stuck") db.deleteSetting(`${project}:${STUCK}${issue}`);
     await this.park(issue, probe, by);
     if (run && LIVE.includes(run.status)) await this.stop(run.id, by);
     this.d.changed();

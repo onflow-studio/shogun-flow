@@ -1225,7 +1225,8 @@ export function makeApi(d: ApiDeps): Hono {
   app.post("/api/p/:project/cards/:id/answer", async (c) => {
     const p = served(c);
     const card = cardOf(p, c.req.param("id"));
-    const body = z.object({ option: z.number().int().min(0).optional(), text: z.string().min(1).max(20_000).optional() }).parse(await c.req.json());
+    // `issue`: on the one question about unqueued blockers, the answer for that waiting issue alone.
+    const body = z.object({ option: z.number().int().min(0).optional(), text: z.string().min(1).max(20_000).optional(), issue: z.string().min(1).max(60).optional() }).parse(await c.req.json());
     // A card asking for a secret, answered by its choice (the keyboard, Jarvis): a grant takes only what is kept; a value is typed on the card in the inbox.
     const choice = body.option !== undefined ? card.choices[body.option]?.label : body.text?.trim();
     if (card.kind === "blocked" && choice === BY_HAND && card.choices.some((x) => x.label === BY_HAND)) return c.json({ ok: true, ...(await byHand(c, p, card)) });

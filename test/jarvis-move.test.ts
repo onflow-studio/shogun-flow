@@ -11,9 +11,10 @@ const STUCK = {
   id: 7,
   project: "acme/widgets",
   kind: "stuck",
-  issue: "42",
+  issue: null,
   run_id: null,
-  question: "#42 Fix the widget\nwaits for #41, which isn't queued. Queue #41 too, plan it first, or skip the wait?",
+  question: "Waiting on #41, which isn't queued\n#42 and #43 wait for it. Queue it too, plan it first, or skip the wait?",
+  detail: "#41 Add the gadget\nhttps://github.com/acme/widgets/issues/41\nholds up:\n- #42 Fix the widget\n- #43 Paint the widget",
   choices: [{ label: "queue #41 too" }, { label: "plan it first" }, { label: "skip the wait" }, { label: "wait …" }],
 };
 
@@ -100,13 +101,14 @@ describe("Jarvis moves work", () => {
     const skip = await confirmAndRun("skip_wait", { project: "widgets", issue: "42" }, board({ cards: [STUCK] }));
     expect(skip.asked.text).toContain("without waiting for #41?");
     expect(skip.before).toEqual([]);
-    expect(skip.sent).toEqual([{ method: "POST", path: "/api/p/acme%2Fwidgets/cards/7/answer", body: { option: 2 } }]);
-    expect((await confirmAndRun("queue_blockers", { project: "widgets", issue: "42", as: "build" }, board({ cards: [STUCK] }))).sent[0]!.body).toEqual({ option: 0 });
-    expect((await confirmAndRun("queue_blockers", { project: "widgets", issue: "42", as: "plan" }, board({ cards: [STUCK] }))).sent[0]!.body).toEqual({ option: 1 });
+    expect(skip.sent).toEqual([{ method: "POST", path: "/api/p/acme%2Fwidgets/cards/7/answer", body: { option: 2, issue: "42" } }]);
+    expect((await confirmAndRun("queue_blockers", { project: "widgets", issue: "42", as: "build" }, board({ cards: [STUCK] }))).sent[0]!.body).toEqual({ option: 0, issue: "42" });
+    expect((await confirmAndRun("queue_blockers", { project: "widgets", issue: "42", as: "plan" }, board({ cards: [STUCK] }))).sent[0]!.body).toEqual({ option: 1, issue: "42" });
   });
 
   it("refuses when the issue is not stuck, or its blockers cannot be planned", async () => {
     expect((await confirmAndRun("skip_wait", { project: "widgets", issue: "42" })).asked.text).toMatch(/not waiting on blockers/);
+    expect((await confirmAndRun("skip_wait", { project: "widgets", issue: "44" }, board({ cards: [STUCK] }))).asked.text).toMatch(/not waiting on blockers/);
     const noPlan = { ...STUCK, choices: STUCK.choices.filter((c) => !c.label.startsWith("plan")) };
     const r = await confirmAndRun("queue_blockers", { project: "widgets", issue: "42", as: "plan" }, board({ cards: [noPlan] }));
     expect(r.asked.text).toMatch(/cannot be planned/);

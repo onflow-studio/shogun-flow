@@ -1,6 +1,7 @@
 // Moving work by voice: queue an issue to build or to plan, or take it off; park it until something
 // clears and unpark it; skip a stuck issue's wait or queue its blockers too; turn the backlog pull on
 // or off. Each goes through the endpoint the owner's click does, so the same checks and events.
+import { groupsIn, refsText } from "../core/blockers.ts";
 import { parseWait, probeText } from "../core/park.ts";
 import { issueRef } from "../core/outcome.ts";
 import { noProject, projectOf, text, type JarvisTool, type ToolArgs, type ToolCtx } from "./types.ts";
@@ -134,12 +135,13 @@ interface StuckCard {
   run_id: string | null;
   choices: { label: string }[];
   question: string;
+  detail?: string | null;
 }
 
-/** The open (or snoozed) stuck card on the issue, the one asking about its blockers; throws when there is none. */
+/** The open (or snoozed) card asking about the project's unqueued blockers, when it covers the issue; throws when none does. */
 async function stuckCard(project: string, id: string, ctx: ToolCtx): Promise<StuckCard> {
   const { cards = [], snoozed = [] } = await ctx.call<{ cards?: StuckCard[]; snoozed?: StuckCard[] }>("GET", "/api/inbox");
-  const card = [...cards, ...snoozed].find((c) => c.project === project && c.kind === "stuck" && !c.run_id && c.issue === id && c.choices.some((ch) => ch.label === "skip the wait"));
+  const card = [...cards, ...snoozed].find((c) => c.project === project && c.kind === "stuck" && !c.run_id && c.choices.some((ch) => ch.label === "skip the wait") && groupsIn(c.detail ?? null).some((g) => g.issues.includes(id)));
   if (!card) throw new Error(`${issueRef(id)} in ${short(project)} is not waiting on blockers nobody queued, so there is nothing to skip or queue.`);
   return card;
 }
@@ -151,8 +153,8 @@ function choiceOf(card: StuckCard, pick: "queue" | "plan" | "skip"): number {
   return i;
 }
 
-/** The blockers the stuck card names on its question's second line: `waits for #41 and #43, which …`. */
-const blockersOf = (card: StuckCard) => /waits for (.+?), which/.exec(card.question ?? "")?.[1] ?? "its blockers";
+/** The blockers the card says hold the issue up, as its detail lists them. */
+const blockersOf = (card: StuckCard, id: string) => refsText(groupsIn(card.detail ?? null).filter((g) => g.issues.includes(id)).map((g) => g.blocker)) || "its blockers";
 
 export const skipWait: JarvisTool = {
   name: "skip_wait",
@@ -165,13 +167,13 @@ export const skipWait: JarvisTool = {
     const id = issueArg(args);
     const card = await stuckCard(project, id, ctx);
     choiceOf(card, "skip");
-    return `Let ${await named(project, id, ctx)} start without waiting for ${blockersOf(card)}?`;
+    return `Let ${await named(project, id, ctx)} start without waiting for ${blockersOf(card, id)}?`;
   },
   async run(args, ctx) {
     const project = projectArg(args, ctx);
     const id = issueArg(args);
     const card = await stuckCard(project, id, ctx);
-    await ctx.call("POST", api(project, `/cards/${card.id}/answer`), { option: choiceOf(card, "skip") });
+    await ctx.call("POST", api(project, `/cards/${card.id}/answer`), { option: choiceOf(card, "skip"), issue: id });
     return `Done: ${issueRef(id)} no longer waits and starts on the next pass.`;
   },
 };
@@ -191,15 +193,15 @@ export const queueBlockers: JarvisTool = {
     const as = asArg(args, ["build", "plan"]);
     const card = await stuckCard(project, id, ctx);
     choiceOf(card, as === "build" ? "queue" : "plan");
-    return `Queue ${blockersOf(card)} to ${as}, so ${await named(project, id, ctx)} starts after them?`;
+    return `Queue ${blockersOf(card, id)} to ${as}, so ${await named(project, id, ctx)} starts after them?`;
   },
   async run(args, ctx) {
     const project = projectArg(args, ctx);
     const id = issueArg(args);
     const as = asArg(args, ["build", "plan"]);
     const card = await stuckCard(project, id, ctx);
-    await ctx.call("POST", api(project, `/cards/${card.id}/answer`), { option: choiceOf(card, as === "build" ? "queue" : "plan") });
-    return `Done: ${blockersOf(card)} queued to ${as}; ${issueRef(id)} starts after them.`;
+    await ctx.call("POST", api(project, `/cards/${card.id}/answer`), { option: choiceOf(card, as === "build" ? "queue" : "plan"), issue: id });
+    return `Done: ${blockersOf(card, id)} queued to ${as}; ${issueRef(id)} starts after them.`;
   },
 };
 
