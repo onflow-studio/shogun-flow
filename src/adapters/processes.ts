@@ -8,6 +8,8 @@ import { promisify } from "node:util";
 import { OWNER_MARKER, type Proc } from "../core/orphans.ts";
 
 const run = promisify(execFile);
+/** How long `ps` and `lsof` get: one that never answers reads as no answer, like one that failed. */
+const LIST_TIMEOUT_MS = 30_000;
 
 /** Every process the daemon's user may see, with its working directory where it can be read. */
 export async function listProcesses(): Promise<Proc[]> {
@@ -49,7 +51,7 @@ function fromProc(): Proc[] {
 
 async function fromPs(): Promise<Proc[]> {
   // `lstart` is five words, `Wed Oct 21 14:00:09 2026`, in the machine's time zone.
-  const ps = await run("ps", ["-axo", "pid=,ppid=,lstart=,args="], { maxBuffer: 16 * 1024 * 1024, env: { ...process.env, LC_ALL: "C" } }).catch(() => ({ stdout: "" }));
+  const ps = await run("ps", ["-axo", "pid=,ppid=,lstart=,args="], { maxBuffer: 16 * 1024 * 1024, timeout: LIST_TIMEOUT_MS, env: { ...process.env, LC_ALL: "C" } }).catch(() => ({ stdout: "" }));
   const procs = new Map<number, Proc>();
   for (const line of ps.stdout.split("\n")) {
     const m = /^\s*(\d+)\s+(\d+)\s+(\S+\s+\S+\s+\S+\s+\S+\s+\S+)\s+(.*)$/.exec(line);
@@ -58,7 +60,7 @@ async function fromPs(): Promise<Proc[]> {
     procs.set(Number(m[1]), { pid: Number(m[1]), ppid: Number(m[2]), command: m[4]!, cwd: null, run: null, started: Number.isNaN(started) ? null : started });
   }
   // `ps -E` adds the environment after the command line, for the owner's own processes.
-  const env = await run("ps", ["-axEwwo", "pid=,args="], { maxBuffer: 64 * 1024 * 1024 }).catch(() => ({ stdout: "" }));
+  const env = await run("ps", ["-axEwwo", "pid=,args="], { maxBuffer: 64 * 1024 * 1024, timeout: LIST_TIMEOUT_MS }).catch(() => ({ stdout: "" }));
   for (const line of env.stdout.split("\n")) {
     const m = /^\s*(\d+)\s+(.*)$/.exec(line);
     const p = m && procs.get(Number(m[1]));
@@ -68,7 +70,7 @@ async function fromPs(): Promise<Proc[]> {
     p.owner = markerIn(words, OWNER_MARKER);
   }
   // `lsof -d cwd` for every process at once: one `p<pid>` line, then its `n<path>`.
-  const lsof = await run("lsof", ["-a", "-d", "cwd", "-F", "pn", "-w"], { maxBuffer: 16 * 1024 * 1024 }).catch((e: { stdout?: string }) => ({ stdout: e.stdout ?? "" }));
+  const lsof = await run("lsof", ["-a", "-d", "cwd", "-F", "pn", "-w"], { maxBuffer: 16 * 1024 * 1024, timeout: LIST_TIMEOUT_MS }).catch((e: { stdout?: string }) => ({ stdout: e.stdout ?? "" }));
   let pid = 0;
   for (const line of lsof.stdout.split("\n")) {
     if (line.startsWith("p")) pid = Number(line.slice(1));

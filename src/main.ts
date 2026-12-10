@@ -22,6 +22,7 @@ import { linkFromDaemon, moveHint, noteToDaemon, oldDaemon, reloadDaemon, runnin
 import { REMOTE_KINDS, REMOTE_LAST, type RemoteLast, remoteInstructions, remoteLine } from "./remote.ts";
 import { BOARD_KEY_MS, TOKEN_HEADER } from "./token.ts";
 import { loopLine } from "./core/loops.ts";
+import { PassCancelled } from "./core/pass.ts";
 import { accountTable, accountViews, type AccountView, NO_USAGE } from "./core/accounts.ts";
 import { bedrockReady } from "./core/bedrock-ready.ts";
 import { bedrockLaunchModel } from "./core/tiers.ts";
@@ -187,6 +188,11 @@ what each pass decides is in ${homePaths().log} (shogun-flow status shows its la
   };
   process.on("SIGINT", stop);
   process.on("SIGTERM", stop);
+  // What a pass the watchdog cancelled left unawaited ends with `PassCancelled`: never the daemon's end. Any other rejection ends it, as before.
+  process.on("unhandledRejection", (e) => {
+    if (e instanceof PassCancelled) return;
+    throw e;
+  });
 }
 
 /** Stops the running daemon through its file and waits for it to go; its runs go on in tmux. */
