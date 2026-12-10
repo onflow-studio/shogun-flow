@@ -66,11 +66,26 @@ describe("GitHub as the code host", () => {
 
   it("reads a pull request with its head commit", async () => {
     const { t, calls } = host({ stdout: JSON.stringify(PR) });
-    expect(await t.pr(41)).toEqual({ number: 41, url: PR.url, state: "open", checks: "green", failed: [], mergedAt: null, branch: PR.headRefName, head: "1f3a9c0", headAt: Date.parse("2026-10-22T12:00:00Z"), mergeable: true, held: false, draft: false, files: ["src/health.ts"] });
+    expect(await t.pr(41)).toEqual({ number: 41, url: PR.url, state: "open", checks: "green", failed: [], mergedAt: null, branch: PR.headRefName, head: "1f3a9c0", headAt: Date.parse("2026-10-22T12:00:00Z"), mergeable: true, held: false, draft: false, files: ["src/health.ts"], commits: expect.any(Array) });
     expect(calls).toEqual([
       ["pr", "view", "41", "--json", "number,url,state,mergedAt,statusCheckRollup,headRefName,headRefOid,mergeable,isDraft,labels,files,changedFiles,commits"],
       ["run", "list", "--commit", "1f3a9c0", "--limit", "50", "--json", "status"],
     ]);
+  });
+
+  it("lists a pull request's commits with the read it already makes, and its last comments in one more", async () => {
+    const commits = [
+      { oid: "aaaaaaa", committedDate: "2026-10-22T11:00:00Z", messageHeadline: "Add the health endpoint" },
+      { oid: "1f3a9c0", committedDate: "2026-10-22T12:00:00Z", messageHeadline: "Test it" },
+    ];
+    const first = host({ stdout: JSON.stringify({ ...PR, commits }) });
+    expect((await first.t.pr(41))!.commits).toEqual([
+      { sha: "aaaaaaa", at: Date.parse("2026-10-22T11:00:00Z"), subject: "Add the health endpoint" },
+      { sha: "1f3a9c0", at: Date.parse("2026-10-22T12:00:00Z"), subject: "Test it" },
+    ]);
+    const talk = host({ stdout: JSON.stringify({ comments: [{ author: { login: "alex" }, body: "pushed the fix", createdAt: "2026-10-22T12:05:00Z" }], reviews: [] }) });
+    expect(await talk.t.prComments(41, 3)).toEqual([{ by: "alex", at: Date.parse("2026-10-22T12:05:00Z"), text: "pushed the fix" }]);
+    expect(talk.calls).toEqual([["pr", "view", "41", "--json", "comments,reviews"]]);
   });
 
   it("reads a green rollup as pending while a workflow run at the head waits for a runner", async () => {

@@ -50,6 +50,24 @@ export interface PrState {
   files: string[] | null;
   /** The names of its checks that fail; left out when the code host does not name them. */
   failed?: string[];
+  /** Its commits, oldest first, when the code host lists them (the last hundred at most). */
+  commits?: PrCommit[];
+}
+
+/** One commit of a pull request. */
+export interface PrCommit {
+  sha: string;
+  /** When it was made; null when the code host cannot say. */
+  at: number | null;
+  /** Its message's first line. */
+  subject: string;
+}
+
+/** One comment on a pull request: a conversation comment or a review's own text. */
+export interface PrComment {
+  by: string;
+  at: number | null;
+  text: string;
 }
 
 /** The base branch's checks at its head: what a red pull request is compared with. */
@@ -172,6 +190,8 @@ export interface CodeHost {
    * Throws with the reason when it refuses (a conflict, nothing to update).
    */
   updateBranch(pr: number, head: string): Promise<void>;
+  /** The pull request's last comments and reviews' own words, oldest first, `limit` at most; one read. Left out, nobody reads them for a session. */
+  prComments?(pr: number, limit: number): Promise<PrComment[]>;
   /** Whether the base branch has commits that `head`, the pull request's head, does not: what passed its checks was not tested against the base as it is now. */
   behind(pr: number, head: string): Promise<boolean>;
   /** The files of the pull request's own diff that the commits from `from` to `to` change. */
@@ -237,6 +257,24 @@ export interface Workspace {
   list?(): Promise<Array<{ name: string; dir: string }>>;
   /** Drops a checkout by its name, whatever it holds; the note says what happened. */
   remove?(name: string): Promise<string>;
+  /**
+   * A shared checkout to read from, never a run's: one per `name` (`cto`, `triage`), detached, moved
+   * to `want` before each use: the commit when the repository has it, else the branch's tip on
+   * origin, else the base branch's. A fetch that fails falls back to what the repository has. Null
+   * when no checkout could be made; `wanted` is false when it is not at what was asked.
+   */
+  reading?(name: string, want: { sha?: string | null; branch?: string | null; pr?: number | null }): Promise<ReadingCheckout | null>;
+  /** Drops the reading checkouts, which are made again on their next use; the notes say what happened. */
+  dropReading?(): Promise<string[]>;
+}
+
+/** A shared reading checkout as it stands (`Workspace.reading`). */
+export interface ReadingCheckout {
+  dir: string;
+  /** The commit it is at; null when it cannot be told. */
+  at: string | null;
+  /** Whether it is at the commit or branch asked for; false on the base branch's tip or on what it held before. */
+  wanted: boolean;
 }
 
 export interface AskQuestion {
@@ -681,7 +719,8 @@ export interface Card {
  * the owner's own answer given after.
  */
 export interface CtoRecord {
-  verdict: "decided" | "waits" | "note" | "escalated" | "failed";
+  /** `skipped`: never read, the gate (`decidable`) kept it for the owner; `why` says which rule. */
+  verdict: "decided" | "waits" | "note" | "escalated" | "failed" | "skipped";
   by: "cto";
   at: number;
   /** One sentence for the board and the digest. */

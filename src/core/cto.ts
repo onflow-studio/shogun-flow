@@ -74,6 +74,9 @@ export interface CtoContext {
 
 type Gated = Pick<Card, "kind" | "question" | "choices"> & Partial<Pick<Card, "before" | "pattern" | "cto" | "detail">>;
 
+/** Why a card already read is not read again; never worth a `cto.skipped` event. */
+export const READ_ONCE = "the CTO read this card once already";
+
 const asked = (pattern: string | null | undefined, ask: string[]) => (pattern ? (ask.find((p) => normal(p) === normal(pattern)) ?? null) : null);
 
 /**
@@ -86,7 +89,8 @@ const asked = (pattern: string | null | undefined, ask: string[]) => (pattern ? 
 export function decidable(card: Gated, ctx: CtoContext): { why: string; crosses: Crosses } | null {
   const no = (why: string, crosses: Crosses) => ({ why, crosses });
   if (!CTO_KINDS.includes(card.kind)) return no(`a ${card.kind} card is the owner's alone`, card.kind === "permission" ? "permissions" : "unsure");
-  if (card.cto) return no("the CTO read this card once already", "unsure");
+  // A card it was not offered before (`skipped`) was never read: it is asked about again when it changes.
+  if (card.cto && card.cto.verdict !== "skipped") return no(READ_ONCE, "unsure");
   if (card.kind === "stuck" && !ctx.stuck) return no("this stuck card is the owner's alone", "unsure");
   const choices = [...card.choices, ...ctx.choices, ...(card.before?.choices ?? [])];
   if (choices.some((c) => c.secretNames?.length || [GRANT, BY_HAND, DONE_BY_HAND, SKIP_SECRET].includes(c.label))) return no("a secret is the owner's to give", "secret");
@@ -177,6 +181,45 @@ export function parseCtoVerdict(text: string): CtoVerdict | null {
   };
 }
 
+// ---- what it looked at ----
+
+/** An entry of `checked` that says it could not look: the command did not run, the folder was empty, nothing was there to read. */
+const COULD_NOT = new RegExp(
+  [
+    String.raw`\b(?:could ?n[o'’]t|cannot|can[’']?t|unable|unreadable|not readable|inaccessible|unavailable)\b|\bn/a\b`,
+    String.raw`\b(?:no|without) (?:access|checkout)\b`,
+    String.raw`\b(?:no|nothing|without) (?:code |diff |pull request |pr |files? )?to (?:read|look at)\b`,
+    String.raw`\bnot (?:available|accessible|reachable|fetched|loaded|read|checked|looked at)\b`,
+    // The command did not run, never what the agent left undone: `gh did not run`, not `the builder did not run the tests`.
+    String.raw`\b(?:gh|git|command|it)\b[^:,;]*\b(?:did ?n[o'’]t|does ?n[o'’]t|would ?n[o'’]t) (?:run|work|load|answer|open)\b`,
+    String.raw`\bempty (?:[\w-]+ )?(?:folder|checkout|repo|repository|branch|worktree|directory|dir)\b`,
+    String.raw`\bfailed to (?:read|run|load|fetch|open|access|reach|start)\b`,
+    // The command failed, not a check it reported: `gh pr view failed`, never `gh pr checks: lint failed`.
+    String.raw`\b(?:gh|git|command|read|fetch|call|sandbox)\b[^:,;]*\bfailed\b(?=\s*(?:$|[:(,;.]|with\b|in this\b|here\b))`,
+    String.raw`\b(?:refused|blocked|denied) by the (?:sandbox|guard)\b|\boperation not permitted\b|\bpermission denied\b`,
+  ].join("|"),
+  "i",
+);
+/** The words of an entry that names only what the prompt already held: the card, the agent's message. */
+const CARD_WORDS = new Set(["the", "a", "an", "and", "of", "in", "from", "on", "its", "it", "itself", "own", "only", "alone", "just", "solely", "i", "read", "card", "cards", "message", "last", "final", "text", "detail", "question", "choices", "prompt", "above", "agent", "agents", "run", "runs", "s", "what", "was", "said", "wrote", "as", "written", "note", "words", "builder", "builders", "reviewer", "reviewers", "planner", "planners", "fixer", "ci", "triage"]);
+
+/**
+ * The entries of `checked` that name something it actually read beyond the card itself: the code, a
+ * diff, the pull request, its checks or commits, a line of the prompt the daemon gathered (the refs,
+ * the pull request's facts). One that says it could not look (`COULD_NOT`), or that names only the
+ * card and the agent's message, is no evidence.
+ */
+export function evidence(checked: string[]): string[] {
+  return checked.filter((entry) => {
+    if (COULD_NOT.test(entry)) return false;
+    const words = entry.toLowerCase().split(/[^a-z0-9#]+/).filter(Boolean);
+    return words.some((w) => !CARD_WORDS.has(w));
+  });
+}
+
+/** How an escalation says the CTO would have decided blind: the gate's own words, which the board and the event show. */
+export const BLIND = "the CTO could not look at the work";
+
 /** What a checked verdict comes to: the owner's own answer to give, a wait, a note, or the card handed on. */
 export type CtoAction =
   | { do: "answer"; option?: number; text?: string; label: string }
@@ -188,6 +231,8 @@ export type CtoAction =
  * What the verdict may do to this card. `escalate` is taken as said. Anything else is refused, and
  * becomes an escalation, when: the card is not decidable (`decidable`); there is no line or no why;
  * the confidence is neither high nor medium; the pattern is one the owner wants asked every time;
+ * `checked` names nothing it read beyond the card itself (`evidence`: an entry saying it could not
+ * look does not count, and an empty list is none);
  * `decided` picks no choice of the card on a card acted on by its choices (a plan, a failed run, a
  * report, the project's own stuck cards), a choice that is not there, one that takes typed words,
  * one that merges, allows a host, grants a secret or changes the scope (won't do, later, split,
@@ -206,6 +251,8 @@ export function checkCto(v: CtoVerdict, card: Gated, ctx: CtoContext): CtoAction
   if (v.confidence !== "high" && v.confidence !== "medium") return up(`the CTO was not sure enough (confidence: ${v.confidence || "none"})`);
   const every = asked(v.pattern, ctx.ask);
   if (every) return up(`the owner wants to be asked every time when ${every}`);
+  // Investigate, then decide: a verdict that read nothing beyond the card is not one.
+  if (!evidence(v.checked).length) return up(`${BLIND}: ${v.checked.length ? `what it listed names nothing it read beyond the card (${cut(v.checked.join("; "), 160)})` : "it listed nothing it read"}`);
 
   if (v.verdict === "waits") {
     if (card.kind !== "ask" && card.kind !== "blocked") return up(`a ${card.kind} card cannot wait for other work`);

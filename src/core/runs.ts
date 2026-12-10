@@ -20,7 +20,7 @@ import { type Parts, skipLabel, STUCK_PHONE_MS, type Stuck } from "./dispatcher.
 import { stackText, type Stack } from "./stack.ts";
 import { type Lane, type LaneHold, laneHeld, lanesOf, lanesText, laneText, lanesTouched, matchPath } from "./lanes.ts";
 import { TriageLearning } from "./learn.ts";
-import { checkCto, CTO_TIMEOUT_MS, CTO_TURNS, CTO_WAIT_MAX_MS, type CtoContext, ctoCardText, ctoLine, type CtoLine, ctoRecord, crossesWords, decidable, decisionsText, escalationText, isDecision, overruleText, parseCtoVerdict } from "./cto.ts";
+import { checkCto, CTO_KINDS, READ_ONCE, CTO_TIMEOUT_MS, CTO_TURNS, CTO_WAIT_MAX_MS, type CtoContext, ctoCardText, ctoLine, type CtoLine, ctoRecord, crossesWords, decidable, decisionsText, escalationText, isDecision, overruleText, parseCtoVerdict } from "./cto.ts";
 import { takesRecommended } from "./rules.ts";
 import { type Account, type AccountPick, type AccountState, type AccountUsage, accountsOf, BALANCE, type Balance, hit as usageHit, KEEP_USAGE_MS, type Kinds, lifted as usageLifted, OPEN, pickAccount, pickLine, readSamples, readUsage, rehomeLine, rehomeMove, reported as usageReported, samplesKey, type UsageReport, usageChanged, usageKey } from "./accounts.ts";
 import { AGENT_READY_MS, agentKinds, isAuto, notReadyLine, promptFor } from "./auto.ts";
@@ -43,6 +43,7 @@ import { bedrockSpend, readBedrockThrottle } from "./bedrock.ts";
 import { KEEP_METRICS_MS } from "./metrics.ts";
 import { autoAccepts, BODY_MAX, fileRefusal, type IssueProposal, lapsed, movedOn, sameIssue, SUGGESTION_LAPSE_MS, parseBriefing, parseGoal, parseProposals, PROPOSAL_CHOICES, proposalCardText, proposalKeyOf, proposalPattern, withRank } from "./proposals.ts";
 import { HUMAN_TASK, isHumanTask, taskChoices, taskLeftKey, taskSync, taskText } from "./tasks.ts";
+import { type Checkout, COMMENTS_SHOWN, headMoved, type ReviewRead, workText } from "./work-facts.ts";
 import { answersText, cardText, checkVerdict, checksText, feedText, fitted, messageText, parseVerdict, REPORT_RULES, rewritten, TRIAGE_TIMEOUT_MS, TRIAGED, triageSession, type TriageSessionOptions, type TriageSessionResult } from "./triage.ts";
 import type { Attribution } from "./attribution.ts";
 import { DEPS_LENT, LIVE, MERGE_QUEUED, NO_CHECKS_MS, noAnswer, ON_BACKGROUND, ON_LIMIT, type Agent, type AgentSignal, type AskQuestion, type Card, type CardKind, type Choice, type CtoRecord, type TriageVerdict, type Checks, type CodeHost, type DeployRun, type Grants, type Issue, type McpServer, type MergeMethod, type Notifier, type Permissions, type PrState, type ReportState, type Run, type RunStatus, type Sessions, type Tracker, type Workspace, type BaseChecks } from "./types.ts";
@@ -572,6 +573,12 @@ export class RunManager {
   private nudges = new Map<string, number>();
   /** The pending cards triage or the CTO reads now: one left pending by a restart is in neither, and is read again or opened (`reconcileCards`). */
   private reading = new Set<number>();
+  /** The shared reading checkouts a session stands in now, by name (`cto`, `triage`): one session each at a time. */
+  private readingHeld = new Set<string>();
+  /** The reading checkouts being dropped by the sweep: a session that wants one waits for it. */
+  private droppingReading: Promise<void> | null = null;
+  /** Whether the CTO could read on the last pass: turned on since, the project's own open cards it never read are offered to it (`ctoCatchUp`). */
+  private ctoWasOn = false;
   /** The owner's replies to a run still `starting`, typed once its session has taken the role's prompt (`reply`, `typeHeldReplies`). */
   private heldReplies = new Map<string, { text: string; by: string }[]>();
   /**
@@ -2028,6 +2035,7 @@ export class RunManager {
       if (cto) void this.cto(card, run, cto, stuck);
       else {
         const opened = this.d.db.openPending(card.id);
+        if (opened && (!card.run_id || run)) this.ctoSkipped(opened, run, stuck);
         this.d.changed();
         if (opened && run) this.notify(opened, run);
         else if (opened) this.notifyStuck(opened);
@@ -2323,7 +2331,10 @@ export class RunManager {
     db.addEvent(project, null, "shogun", "card", `stuck: ${text.question.replace("\n", ": ")}`.slice(0, 300));
     this.d.changed();
     if (cto) void this.cto(made, null, cto, "base");
-    else this.notifyStuck(made);
+    else {
+      this.ctoSkipped(made, null, "base");
+      this.notifyStuck(made);
+    }
   }
 
   /**
@@ -3762,6 +3773,20 @@ export class RunManager {
    * (`worktree.removed`). Never a process outside the worktrees' root, never a live run's.
    */
   async housekeep(now = Date.now()): Promise<void> {
+    // The shared reading checkouts go with the sweep while no session stands in one; each is made again on its next use.
+    if (this.d.workspace.dropReading && !this.readingHeld.size && !this.droppingReading) {
+      const dropping = this.d.workspace
+        .dropReading()
+        .then((notes) => {
+          for (const note of notes) this.d.db.addEvent(this.d.project, null, "shogun", "worktree.removed", `${note} (a reading checkout, made again when a card is next read)`);
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (this.droppingReading === dropping) this.droppingReading = null;
+        });
+      this.droppingReading = dropping;
+      await dropping;
+    }
     const states = await this.worktrees();
     const root = this.worktreeRoot(states);
     if (root && this.d.processes && this.d.endProcess) {
@@ -4680,7 +4705,7 @@ export class RunManager {
       // While its branch is brought up to date, read again or its checks run, the merge card is set aside: nothing to click yet.
       const busy = await this.keepUp(run, pr);
       if (this.d.db.holdReports(group.map((r) => r.id), busy || pr.checks === "pending")) {
-        this.event(run, "shogun", busy || pr.checks === "pending" ? "card.held" : "card.back", busy || pr.checks === "pending" ? `pull request #${pr.number} is being checked: its card waits until it can be merged` : `pull request #${pr.number} can be merged again: its card is back`);
+        this.event(run, "shogun", busy || pr.checks === "pending" ? "card.held" : "card.back", busy || pr.checks === "pending" ? `pull request #${pr.number} is being checked: its card waits until it can be merged` : pr.checks === "red" ? `pull request #${pr.number}'s checks finished red: its card is back` : pr.mergeable === false ? `pull request #${pr.number} conflicts with its base: its card is back` : `pull request #${pr.number} can be merged again: its card is back`);
         this.d.changed();
       }
       // Reviewed on its current head, green and nothing kept for the owner: auto-merge takes it back.
@@ -4893,7 +4918,7 @@ export class RunManager {
     const last = this.d.db.latestEvent(run.id, ["pr.red", "pr.green"]);
     if (red === (last?.type === "pr.red")) return;
     if (red) this.event(run, "code-host", "pr.red", `checks on pull request #${pr.number} turned red`);
-    else if (last) this.event(run, "code-host", "pr.green", `checks on pull request #${pr.number} are ${pr.checks}`);
+    else if (last) this.event(run, "code-host", "pr.green", pr.checks === "green" ? `checks on pull request #${pr.number} are green` : `checks on pull request #${pr.number} are no longer red: they are running again`);
   }
 
   /** A report whose pull request merged or closed needs nobody: shogun-flow answers it, so it is not a touch. Never the one a merge left for the owner (`leftForOwner`): that one is theirs to close. */
@@ -5134,6 +5159,10 @@ export class RunManager {
     this.caughtUp = true;
     if (first) this.rereadPlans();
     if (first) await this.reconcileCards().catch((e) => this.d.db.addEvent(this.d.project, null, "shogun", "reconcile.failed", `the open cards were not read again: ${(e as Error).message}`));
+    // After a start, and once the CTO is turned on: the project's own open questions it never read.
+    const ctoOn = !!this.ctoRole();
+    if (ctoOn && !this.ctoWasOn) this.ctoCatchUp();
+    this.ctoWasOn = ctoOn;
     if (first) void this.housekeep(now).catch((e) => this.d.db.addEvent(this.d.project, null, "shogun", "sweep.failed", `housekeeping failed: ${(e as Error).message}`));
     this.wakeSnoozed(now);
     // Just after a wake a quiet run is one still waking up: no quiet card before the grace window ends.
@@ -5467,7 +5496,10 @@ export class RunManager {
     // Not awaited: neither triage nor a slow send holds the run or the hook that reported.
     if (triage) void this.triage(card, run, triage).catch((e) => this.event(run, "triage", "triage.failed", `${kind}: ${String((e as Error)?.message ?? e)}`.slice(0, 300)));
     else if (cto) void this.cto(card, run, cto);
-    else this.notify(card, run);
+    else {
+      this.ctoSkipped(card, run);
+      this.notify(card, run);
+    }
     return card;
   }
 
@@ -5500,6 +5532,78 @@ export class RunManager {
     // A hand-over the owner already clicked merge on is no question: nobody decides it again.
     if (card.kind === "report" && run?.pr != null && this.ownerMerges().has(run.pr)) return null;
     return role && decidable(card, this.ctoContext(card, run, stuck)) === null ? role : null;
+  }
+
+  /**
+   * A card of a kind the CTO reads that it was not offered: one `cto.skipped` event with the gate's
+   * reason, kept on the card too (`skipped`), so the same reason is said once. Nothing while the CTO
+   * is off, for a kind it never reads (a permission, a screen, an idle card), or for a card it read.
+   */
+  private ctoSkipped(card: Card, run: Run | null, stuck: CtoContext["stuck"] = null): void {
+    if (!this.ctoRole() || !CTO_KINDS.includes(card.kind)) return;
+    const merges = card.kind === "report" && run?.pr != null && this.ownerMerges().has(run.pr);
+    const never = merges ? { why: "the owner already clicked merge on its pull request", crosses: "merge" as const } : decidable(card, this.ctoContext(card, run, stuck));
+    if (!never || never.why === READ_ONCE || (card.cto?.verdict === "skipped" && card.cto.why === never.why)) return;
+    this.d.db.setCto(card.id, ctoRecord(null, "skipped", Date.now(), { why: never.why, crosses: never.crosses }));
+    this.ctoEvent(run, "cto.skipped", `${card.kind}: card ${card.id} not read: ${never.why}`);
+  }
+
+  /**
+   * The project's own two questions (unqueued blockers, the red base) that were open before the CTO
+   * could read them, after a start or once it is turned on: each goes back to pending and is read,
+   * once (`cto.again`); one the gate keeps for the owner stays open with its `cto.skipped` event. A
+   * card it read, or was not offered, before is never read again.
+   */
+  private ctoCatchUp(): void {
+    for (const card of this.d.db.openCards(undefined, this.d.project)) {
+      if (card.kind !== "stuck" || card.run_id || card.cto || this.reading.has(card.id)) continue;
+      const stuck = this.blockersAsked(card) ? "blockers" : this.baseCardTold()?.card === card.id ? "base" : null;
+      if (!stuck) continue;
+      const role = this.ctoTakes(card, null, stuck);
+      if (!role) {
+        this.ctoSkipped(card, null, stuck);
+        continue;
+      }
+      if (!this.d.db.pendForCto(card.id)) continue;
+      this.ctoEvent(null, "cto.again", `stuck: card ${card.id} read now, it was open before the CTO could read it`);
+      this.d.changed();
+      void this.cto(this.d.db.getCard(card.id)!, null, role, stuck);
+    }
+  }
+
+  /**
+   * What a session reading a card is given before it starts: where it stands (the run's worktree
+   * while it exists, else the shared reading checkout `name` at the pull request's head, the run's
+   * branch or the base branch's tip, else the empty folder of before), and the facts for
+   * `{{checks}}`: the pull request's state, its head and when it was made, the commits since the
+   * review the card is about, the failing checks, and for the CTO its last comments. `free` gives
+   * the reading checkout back; `shown` is the pull request as the prompt showed it.
+   */
+  private async workFor(name: "cto" | "triage", card: Card, run: Run | null): Promise<{ workdir: string; checks: string; shown: PrState | null; free: () => void }> {
+    const { codeHost, workspace, baseBranch } = this.d;
+    const number = run?.pr ?? null;
+    const pr = number != null ? await codeHost.pr(number).catch(() => null) : null;
+    let workdir = run?.workdir ?? join(this.d.dataDir, "no-checkout");
+    let checkout: Checkout = { kind: "none" };
+    let free = () => {};
+    if (run && existsSync(join(run.workdir, ".git"))) checkout = { kind: "run" };
+    else if (workspace.reading && !this.readingHeld.has(name)) {
+      this.readingHeld.add(name);
+      free = () => void this.readingHeld.delete(name);
+      await this.droppingReading;
+      const branch = run && !this.onProject(run) ? run.branch : null;
+      const made = await workspace.reading(name, { sha: pr?.head ?? null, pr: number, branch }).catch(() => null);
+      if (made) {
+        workdir = made.dir;
+        checkout = { kind: "reading", at: made.at, wanted: made.wanted, of: pr ? `pull request #${pr.number}` : branch && made.wanted ? `the branch ${branch}` : `the base branch ${baseBranch}` };
+      } else free();
+    }
+    // The review the card is about: its own run's, or the last one an after-build role finished on the pull request.
+    const reader = !run || number == null ? null : this.placeOfRun(run) === "after-build" ? run : (this.d.db.prRuns(this.d.project, number).filter((r) => this.placeOfRun(r) === "after-build" && r.ended_at !== null).at(-1) ?? null);
+    const review: ReviewRead | null = reader ? { role: reader.role, head: reader.head, startedAt: reader.started_at } : null;
+    const comments = name === "cto" && pr && codeHost.prComments ? await codeHost.prComments(pr.number, COMMENTS_SHOWN).catch(() => null) : null;
+    const checks = [checksText(pr, baseBranch, number), workText({ pr, review, comments, checkout, now: Date.now(), ...(run ? {} : { baseFailing: this.baseFailing() }) })].join("\n");
+    return { workdir, checks, shown: pr, free };
   }
 
   /** An event of the CTO's: on the card's run, or on the project for a card on no run. */
@@ -5551,13 +5655,15 @@ export class RunManager {
     if (waited > CTO_WAIT_MAX_MS) return fail(now, `waited ${span(waited)} in the CTO's line: it goes to the owner as it is`);
     const timeoutMs = this.d.ctoTimeoutMs ?? CTO_TIMEOUT_MS;
     let result: TriageSessionResult;
+    let work: Awaited<ReturnType<RunManager["workFor"]>> | null = null;
     try {
       const settings = this.d.settings();
       const issue = run && !this.onProject(run) ? await this.d.tracker.issue(run.issue).catch(() => null) : null;
-      const prompt = fillPrompt(role.prompt, await this.ctoVars(now, run, role, issue, this.ctoContext(now, run, stuck)));
+      // Where it reads the code, and the facts the daemon read for it: a card on no run, or one whose run's worktree is gone, gets the reading checkout.
+      work = await this.workFor("cto", now, run);
+      const prompt = fillPrompt(role.prompt, await this.ctoVars(now, run, role, issue, this.ctoContext(now, run, stuck), work.checks));
       const agent = this.agentOf(role.agent ?? null);
-      // A card on no run has no checkout: the session reads through gh from an empty folder of its own.
-      const where = run ?? { id: `card-${card.id}`, workdir: join(this.d.dataDir, "no-checkout") };
+      const where = { id: run?.id ?? `card-${card.id}`, workdir: work.workdir };
       const account = await this.triageAccount(agent, role, where.workdir);
       const session = (this.d.ctoSession ?? triageSession)({
         agent,
@@ -5580,6 +5686,8 @@ export class RunManager {
       result = await Promise.race([session, new Promise<TriageSessionResult>((resolve) => (timer = setTimeout(() => resolve({ error: `no answer in ${Math.round(timeoutMs / 1000)} s` }), timeoutMs)))]).finally(() => clearTimeout(timer));
     } catch (e) {
       result = { error: String((e as Error)?.message ?? e) };
+    } finally {
+      work?.free();
     }
     // The session's tokens are the run's, as a transcript's are; a card on no run keeps them on its record alone.
     const usage = "text" in result ? (result.usage ?? null) : null;
@@ -5599,6 +5707,14 @@ export class RunManager {
       const parks = !!run && !this.onProject(run) && ["build", "plan"].includes(this.placeOfRun(run) ?? "");
       probe = parks && ref ? await this.resolveWait(run!, ref) : null;
       if (!probe) action = { do: "escalate", why: parks ? `waits on ${action.on}, which is not open work of this project` : "only a builder's or a planner's card parks its issue", crosses: "unsure" };
+      now = pending();
+      if (!now) return;
+    }
+    // A decision rests on the pull request as the prompt showed it: one whose head moved meanwhile is the owner's.
+    if (action.do === "answer" && run?.pr != null && work?.shown && (now.kind === "report" || now.kind === "blocked")) {
+      this.d.codeHost.active?.();
+      const moved = headMoved(work.shown, await this.d.codeHost.pr(run.pr).catch(() => null));
+      if (moved) action = { do: "escalate", why: moved, crosses: "unsure" };
       now = pending();
       if (!now) return;
     }
@@ -5654,11 +5770,11 @@ export class RunManager {
   }
 
   /** What the role on escalations is told: triage's placeholders, the card with its choices by index, why it came this far and the CTO's own past decisions. */
-  private async ctoVars(card: Card, run: Run | null, role: Role, issue: Issue | null, ctx: CtoContext): Promise<Record<PlaceholderName, string | number>> {
+  private async ctoVars(card: Card, run: Run | null, role: Role, issue: Issue | null, ctx: CtoContext, checks?: string): Promise<Record<PlaceholderName, string | number>> {
     const { db, project } = this.d;
     const triaged = TRIAGED.includes(card.kind) && card.triage !== null;
     const own = { card: ctoCardText(card, ctx, run?.role ?? null), escalation: escalationText(card, triaged), decisions: decisionsText(db.decisions([project], { kind: card.kind, limit: 20 })) };
-    if (run) return { ...(await this.triageVars(card, run, role, issue)), ...own };
+    if (run) return { ...(await this.triageVars(card, run, role, issue, checks)), ...own };
     return {
       ask: this.agentOf(role.agent ?? null).ask,
       lane: "",
@@ -5679,7 +5795,7 @@ export class RunManager {
       pr: "",
       feed: "(no run)",
       message: "(none)",
-      checks: "(no pull request)",
+      checks: checks ?? "(no pull request)",
       refs: "(not read here: the card is on no run; the card's own text says where each issue stands)",
       answers: answersText(db.pastAnswers(project, card.kind)),
       rules: this.learn.promptRules(card.kind),
@@ -5795,7 +5911,10 @@ export class RunManager {
     this.d.changed();
     if (!written) return;
     if (cto) void this.cto(written, run, cto);
-    else this.notify(written, run);
+    else {
+      this.ctoSkipped(written, run);
+      this.notify(written, run);
+    }
   }
 
   private async triageRead(card: Card, run: Run, role: Role): Promise<void> {
@@ -5804,14 +5923,17 @@ export class RunManager {
     let result: TriageSessionResult;
     const issue = this.onProject(run) ? null : await this.d.tracker.issue(run.issue).catch(() => null);
     const named = card.choices.map((choice) => hostOfChoice(choice.label)).filter((host): host is string => !!host && namesHost(`${issue?.title ?? run.title}\n${issue?.body ?? ""}`, host));
+    let work: Awaited<ReturnType<RunManager["workFor"]>> | null = null;
     try {
       const settings = this.d.settings();
-      const prompt = fillPrompt(role.prompt, await this.triageVars(card, run, role, issue));
+      // The run's worktree while it is there, else triage's reading checkout when no other triage session stands in it; the pull request's facts either way.
+      work = await this.workFor("triage", card, run);
+      const prompt = fillPrompt(role.prompt, await this.triageVars(card, run, role, issue, work.checks));
       const agent = this.agentOf(role.agent ?? null);
-      const account = await this.triageAccount(agent, role, run.workdir);
+      const account = await this.triageAccount(agent, role, work.workdir);
       const session = (this.d.triageSession ?? triageSession)({
         agent,
-        run,
+        run: { id: run.id, workdir: work.workdir },
         role,
         prompt,
         permissions: settings.permissions,
@@ -5830,6 +5952,8 @@ export class RunManager {
       result = await Promise.race([session, new Promise<TriageSessionResult>((resolve) => (timer = setTimeout(() => resolve({ error: `no answer in ${Math.round(timeoutMs / 1000)} s` }), timeoutMs)))]).finally(() => clearTimeout(timer));
     } catch (e) {
       result = { error: String((e as Error)?.message ?? e) };
+    } finally {
+      work?.free();
     }
     if (db.getCard(card.id)?.status !== "pending") return;
     const live = LIVE.includes(db.getRun(run.id)?.status ?? "failed");
@@ -5884,10 +6008,10 @@ export class RunManager {
   }
 
   /** What the role on cards is told: the issue's placeholders as any role's, and the card's own (`ON_A_CARD`). */
-  private async triageVars(card: Card, run: Run, role: Role, issue: Issue | null): Promise<Record<PlaceholderName, string | number>> {
+  private async triageVars(card: Card, run: Run, role: Role, issue: Issue | null, checks?: string): Promise<Record<PlaceholderName, string | number>> {
     const { db, project } = this.d;
     const fresh = db.getRun(run.id) ?? run;
-    const pr = run.pr ? await this.d.codeHost.pr(run.pr).catch(() => null) : null;
+    const pr = checks === undefined && run.pr ? await this.d.codeHost.pr(run.pr).catch(() => null) : null;
     return {
       ask: this.agentOf(role.agent ?? null).ask,
       lane: "",
@@ -5909,7 +6033,7 @@ export class RunManager {
       card: cardText(card, fresh),
       feed: feedText(db.runEvents(run.id, 60)),
       message: messageText(fresh),
-      checks: checksText(pr, this.d.baseBranch, run.pr),
+      checks: checks ?? checksText(pr, this.d.baseBranch, run.pr),
       refs: refsLine(await this.workStates(run, refsIn(`${card.question}\n${card.detail ?? ""}`).filter((r) => r.kind !== "issue" || r.id !== run.issue))),
       answers: answersText(db.pastAnswers(project, card.kind)),
       rules: this.learn.promptRules(card.kind),
@@ -6101,7 +6225,10 @@ export class RunManager {
     const card = this.d.db.openCard({ project: this.d.project, run_id: null, issue: null, kind: "stuck", question, detail, choices, replace: false, status: cto ? "pending" : "open" });
     this.d.db.addEvent(this.d.project, null, "shogun", "card", `stuck: ${question.replace("\n", ": ")}`.slice(0, 300));
     this.d.changed();
-    if (!cto) this.notifyStuck(card);
+    if (!cto) {
+      this.ctoSkipped(card, null, "blockers");
+      this.notifyStuck(card);
+    }
     return card;
   }
 

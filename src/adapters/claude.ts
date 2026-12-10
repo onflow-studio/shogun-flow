@@ -581,6 +581,15 @@ export const SESSION_NOTES = `# How this session reaches the network
 
 \`gh …\`, \`git push …\`, \`git fetch …\`, \`git pull …\`, \`git ls-remote …\`, \`git commit …\` and, in a run, \`shogun-issue …\` run outside the sandbox, where gh's login, the commit signing key and shogun-flow's daemon are, only when the whole command line is that one command: nothing before it (no \`cd … &&\`), nothing after it (no \`&&\`, \`;\`, \`|\`, redirection or \`$(…)\`). Run each of them as a command of its own, from the worktree, and read its output in the next step. A line that combines one of them with anything else runs inside the sandbox, where a push is refused and gh cannot read its login: that is not the owner's to fix and not a reason to stop. Run the command again on its own.`;
 
+/**
+ * What a headless session that only reads (triage, the CTO, the probe) is told of the same rule: its
+ * role's prompt names gh commands, and one written with a pipe or `2>&1` runs inside the sandbox,
+ * where gh's login is closed, and fails as if gh were broken.
+ */
+export const READING_NOTES = `# How this session reaches GitHub
+
+\`gh …\` and \`git fetch …\` run outside the sandbox, where gh's login is, only when the whole command line is that one command: nothing before it (no \`cd … &&\`), nothing after it (no \`&&\`, \`;\`, \`|\`, \`2>&1\` or any other redirection, no \`$(…)\`). Run each as a command of its own and read its output in the next step; to see less of it, ask gh for less (\`--json\`, \`--jq\`, \`--limit\`), never \`| head\`. A gh line combined with anything else runs inside the sandbox, where gh cannot read its login and says \`failed to read configuration … operation not permitted\`: gh is not broken and the pull request is not unreadable. Run the same command again, alone on its line. This session only reads: it cannot commit, push, comment, or change an issue or a pull request, and the guard refuses a command that would.`;
+
 /** The owner's standing notes as the session reads them: under their own heading, after shogun-flow's notes; nothing without any. */
 export function ownerNotes(notes: string | undefined): string | null {
   const text = notes?.trim();
@@ -896,15 +905,16 @@ export class ClaudeAgent implements Agent {
   }
 
   /**
-   * A headless one-shot session (the probe's, triage's): a run's sandbox and guard, the read hook a
-   * run's session has, no file tools that write, no hooks to the daemon, `maxTurns` turns at most,
-   * its stream on stdout. It ends on its own.
+   * A headless one-shot session (the probe's, triage's, the CTO's): a run's sandbox and guard, the read
+   * hook a run's session has, no file tools that write, no hooks to the daemon, `maxTurns` turns at
+   * most, its stream on stdout, and `READING_NOTES` as its only instructions beside the prompt. It
+   * ends on its own.
    */
   oneShotLaunch(req: LaunchRequest, o: { maxTurns: number; comment: string }): { files: Record<string, string>; script: string } {
     const rule = (p: string) => (p.startsWith("/") ? `/${p}` : p);
     const gitDir = gitCommonDir(req.workdir);
     const ownGitDir = worktreeGitDir(req.workdir);
-    const closed = closedPaths(req, ["settings.json", MCP_FILE, "launch.sh", ...SPOOL_FILES], gitDir, ownGitDir, checkedOut(req.workdir));
+    const closed = closedPaths(req, ["settings.json", MCP_FILE, INSTRUCTIONS_FILE, "launch.sh", ...SPOOL_FILES], gitDir, ownGitDir, checkedOut(req.workdir));
     const settings = {
       permissions: { deny: [...FILE_TOOLS, ...WEB_TOOLS, ...IN_PROCESS_TOOLS, MCP_DENY, ...new Set(readRules(closed).map((f) => `Read(${rule(f)})`))] },
       sandbox: sandboxSettings(req, closed, gitDir, ownGitDir),
@@ -921,6 +931,8 @@ export class ClaudeAgent implements Agent {
       ...(req.model ? [`--model ${shq(req.model)}`] : []),
       `--settings ${shq(`${req.runDir}/settings.json`)}`,
       ...LOADS_NOTHING,
+      // How gh reaches its login (`READING_NOTES`): a one-shot session loads no other instructions.
+      `--append-system-prompt-file ${shq(`${req.runDir}/${INSTRUCTIONS_FILE}`)}`,
       ...mcpFlags(req.runDir),
       // Its first line lists the session's tools: one outside a reading role's list (`toolLeak`), or an `mcp__` one (`mcpLeak`), is a leak.
       "--output-format stream-json",
@@ -934,7 +946,8 @@ export class ClaudeAgent implements Agent {
       "#!/bin/bash",
       `# shogun-flow ${o.comment}`,
       ...envFileLines(req),
-      `export ${Object.entries({ ...req.env, ...NO_CLAUDEAI_MCP, ...hooksPinned(gitDir) })
+      // Reads only, on GitHub too: the guard refuses every gh command that writes and a commit (`SHOGUN_GH_READS`).
+      `export ${Object.entries({ ...req.env, SHOGUN_GH_READS: "1", ...NO_CLAUDEAI_MCP, ...hooksPinned(gitDir) })
         .map(([k, v]) => `${k}=${shq(v)}`)
         .join(" ")}`,
       `unset ${[...SESSION_MARKERS, ...TMUX_MARKERS].join(" ")}`,
@@ -942,7 +955,7 @@ export class ClaudeAgent implements Agent {
       `exec claude ${flags.join(" ")} "$(cat ${shq(req.promptFile)})" </dev/null`,
       "",
     ].join("\n");
-    return { files: { "settings.json": JSON.stringify(settings, null, 2), [MCP_FILE]: mcpConfig() }, script };
+    return { files: { "settings.json": JSON.stringify(settings, null, 2), [MCP_FILE]: mcpConfig(), [INSTRUCTIONS_FILE]: READING_NOTES }, script };
   }
 
   /**

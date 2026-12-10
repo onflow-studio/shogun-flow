@@ -285,7 +285,7 @@ export const PLACEHOLDERS = [
   { name: "card", holds: "the card as the agent wrote it: its kind, whether its run waits on it, its text, its choices and its detail", filled: ON_A_CARD },
   { name: "feed", holds: "the run's feed: what its session did and said, oldest first", filled: ON_A_CARD },
   { name: "message", holds: "the run's last message, or `(none)`", filled: ON_A_CARD },
-  { name: "checks", holds: "the run's pull request: its state, checks and conflicts, and the base branch's checks; `(no pull request)` without one", filled: ON_A_CARD },
+  { name: "checks", holds: "the run's pull request as shogun-flow read it before the session: its state, checks and conflicts, its head and when it was made, the failing checks by name, the commits since the last review (`2 commits since the reviewer's verdict`, each with its time and subject), for the CTO its last comments, and where the session stands (the run's worktree, a read-only checkout at the pull request's head or the base branch's tip, or an empty folder); `(no pull request)` and the checkout alone without one", filled: ON_A_CARD },
   { name: "refs", holds: "where each issue or pull request the card names stands, as the tracker and the code host say (`ENG-12: Done (closed 2026-12-09), ENG-13: parent of this issue, open`): the session cannot reach every tracker itself", filled: ON_A_CARD },
   { name: "answers", holds: "the owner's last answers to cards of the same kind on the project, newest first, each named by its card; `(none yet)` without any", filled: ON_A_CARD },
   { name: "rules", holds: "what triage learnt on cards of the kind: the patterns the owner wants asked every time, and the answers counted towards a rule so far; `(none yet)` without any", filled: ON_A_CARD },

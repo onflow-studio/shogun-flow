@@ -1,7 +1,7 @@
 // GitHub through the `gh` CLI, so there is no token to create: whoever is logged in to `gh` is who
 // shogun-flow acts as. Two adapters: GitHub Issues as the tracker (an issue is ready when it
 // carries the ready label), and GitHub as the code host of every setup's pull requests.
-import type { BaseChecks, Checks, CodeHost, DeployJob, DeployRun, Issue, MergeMethod, PrState, Tracker } from "../core/types.ts";
+import type { BaseChecks, Checks, CodeHost, DeployJob, DeployRun, Issue, MergeMethod, PrComment, PrState, Tracker } from "../core/types.ts";
 import { commentsText } from "./comments.ts";
 import { expected } from "../log.ts";
 import type { ExecResult } from "./exec.ts";
@@ -134,6 +134,21 @@ export function answer<T>(what: string, text: string): T {
   const value = parsed<T>(text);
   if (value === undefined) throw expected(new Error(`${what}: ${text?.trim() ? "an answer that is not JSON" : "an empty answer"}`));
   return value;
+}
+
+interface PrTalk {
+  comments?: Array<{ author?: { login?: string } | null; body?: string; createdAt?: string }> | null;
+  reviews?: Array<{ author?: { login?: string } | null; body?: string; state?: string; submittedAt?: string }> | null;
+}
+
+/** A pull request's comments and the reviews that say something, as one conversation, oldest first, the last `limit`. */
+export function prCommentsOf(talk: PrTalk, limit: number): PrComment[] {
+  const time = (t: string | undefined) => (t && Number.isFinite(Date.parse(t)) ? Date.parse(t) : null);
+  const all = [
+    ...(talk.comments ?? []).map((c) => ({ by: c.author?.login ?? "someone", at: time(c.createdAt), text: c.body ?? "" })),
+    ...(talk.reviews ?? []).map((r) => ({ by: `${r.author?.login ?? "someone"} (review${r.state ? `, ${r.state.toLowerCase().replace(/_/g, " ")}` : ""})`, at: time(r.submittedAt), text: r.body ?? "" })),
+  ].filter((c) => c.text.trim());
+  return all.sort((a, b) => (a.at ?? 0) - (b.at ?? 0)).slice(-Math.max(0, limit));
 }
 
 /** A call as its errors name it: `gh api graphql`, `gh pr view`. */
@@ -551,7 +566,7 @@ export class GithubCodeHost extends Gh implements CodeHost {
       if (/Could not resolve to a PullRequest|\bHTTP 404\b/i.test(r.stderr)) return null;
       throw failed("gh pr view", r.stderr);
     }
-    const pr = answer<{ number: number; url: string; state: string; mergedAt: string | null; statusCheckRollup: RollupItem[] | null; headRefName: string; headRefOid: string; mergeable: string; isDraft?: boolean; labels: Array<{ name: string }> | null; files: Array<{ path: string }> | null; changedFiles: number; commits?: Array<{ oid: string; committedDate: string }> }>("gh pr view", r.stdout);
+    const pr = answer<{ number: number; url: string; state: string; mergedAt: string | null; statusCheckRollup: RollupItem[] | null; headRefName: string; headRefOid: string; mergeable: string; isDraft?: boolean; labels: Array<{ name: string }> | null; files: Array<{ path: string }> | null; changedFiles: number; commits?: Array<{ oid: string; committedDate: string; messageHeadline?: string }> }>("gh pr view", r.stdout);
     const files = (pr.files ?? []).map((f) => f.path);
     let checks = rollup(pr.statusCheckRollup ?? []);
     if (checks === "green" && pr.state === "OPEN" && (await this.runsUnderway(pr.headRefOid))) checks = "pending";
@@ -571,7 +586,15 @@ export class GithubCodeHost extends Gh implements CodeHost {
       draft: pr.isDraft === true,
       // gh lists the first 100 files; a longer diff is not known whole.
       files: files.length >= pr.changedFiles ? files : null,
+      ...(pr.commits ? { commits: pr.commits.map((c) => ({ sha: c.oid, at: Number.isFinite(Date.parse(c.committedDate)) ? Date.parse(c.committedDate) : null, subject: c.messageHeadline ?? "" })) } : {}),
     };
+  }
+
+  /** The pull request's last comments and its reviews' own words, oldest first: one read, for a session that reads a card. */
+  async prComments(number: number, limit: number): Promise<PrComment[]> {
+    const r = await this.run(["pr", "view", String(number), "--json", "comments,reviews"], this.repo);
+    if (r.code !== 0) throw failed("gh pr view", r.stderr);
+    return prCommentsOf(answer<PrTalk>("gh pr view", r.stdout), limit);
   }
 
   /**

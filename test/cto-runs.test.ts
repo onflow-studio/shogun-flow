@@ -73,7 +73,7 @@ class FakePhone implements Notifier {
 }
 
 const TRIAGE_ROLE = parseRole("triage.md", "---\nname: triage\non: card\n---\nTriage {{issue}}: {{card}}", "built-in");
-const CTO_ROLE = parseRole("cto.md", "---\nname: cto\non: escalation\nmodel: claude-fable-5-2\n---\nCTO {{issue}}: {{card}}\n\nWHY {{escalation}}\n\nDECISIONS {{decisions}}\n\nANSWERS {{answers}}", "built-in");
+const CTO_ROLE = parseRole("cto.md", "---\nname: cto\non: escalation\nmodel: claude-fable-5-2\n---\nCTO {{issue}}: {{card}}\n\nWHY {{escalation}}\n\nDECISIONS {{decisions}}\n\nANSWERS {{answers}}\n\nPR {{checks}}", "built-in");
 const BUILDER = parseRole("builder.md", "---\nname: builder\n---\nWork on #{{number}}: {{title}}", "built-in");
 const PLANNER = parseRole("planner.md", "---\nname: planner\n---\nPlan #{{number}}", "built-in");
 
@@ -94,7 +94,9 @@ const json = (v: Record<string, unknown>, usage?: TriageSessionResult extends in
 const question = { verdict: "question", line: "#7: built, but lint is red on main too. Bring main in, or stop?", choices: ["bring main in", "stop the run"], pattern: "main is red on a check the branch did not touch", why: "not sure" };
 const decide = (more: Record<string, unknown> = {}) => ({ verdict: "decided", choice: 0, line: "lint is red on main too; told the builder to bring main in", why: "the failing check fails on main at its head", checked: ["gh pr checks 41", "gh run list --branch main"], confidence: "high", pattern: "main is red on a check the branch did not touch", ...more });
 const events = (type: string) => db.events(200).filter((e) => e.type === type);
-const settled = (id: number) => vi.waitFor(() => expect(db.getCard(id)!.status).not.toBe("pending"));
+const settled = (id: number) => vi.waitFor(() => expect(db.getCard(id)!.status).not.toBe("pending"), { timeout: 10_000 });
+/** What the CTO said it checked on its first real decision: nothing it could read. */
+const BLIND_CHECKED = ["the card and the reviewer's last message only", "gh pr checks / gh pr view: could not run, gh config is unreadable in this sandbox", "the checkout: empty shogun-triage branch, no code to read"];
 
 beforeEach(() => {
   db = new Db(":memory:");
@@ -328,8 +330,9 @@ describe("what the CTO never reads", () => {
     const card = db.openCards(run.id, undefined, true)[0]!;
     await settled(card.id);
     expect(asked).toHaveLength(0);
-    expect(db.getCard(card.id)).toMatchObject({ status: "open", cto: null });
+    expect(db.getCard(card.id)).toMatchObject({ status: "open", cto: { verdict: "skipped", crosses: "secret" } });
     expect(phone.got).toHaveLength(1);
+    expect(events("cto.skipped").map((e) => e.summary)).toEqual([`blocked: card ${card.id} not read: a secret is the owner's to give`]);
   });
 
   it("a question that names production, money or deleting data goes straight to the owner", async () => {
@@ -337,7 +340,8 @@ describe("what the CTO never reads", () => {
     const { card } = await blocked("the migration must be run by hand");
     await settled(card.id);
     expect(asked).toHaveLength(0);
-    expect(db.getCard(card.id)).toMatchObject({ status: "open", cto: null });
+    expect(db.getCard(card.id)).toMatchObject({ status: "open", cto: { verdict: "skipped", crosses: "production" } });
+    expect(events("cto.skipped")).toHaveLength(1);
   });
 
   it("a pattern the owner wants asked every time goes straight to the owner", async () => {
@@ -430,16 +434,19 @@ describe("the machine's line", () => {
     const real = line.run.bind(line);
     line.run = (work) => real(work, () => clock);
     deps.ctoLine = line;
+    // The first session ends only when released: no real timeout may end it first, however slow the machine.
+    deps.ctoTimeoutMs = 600_000;
+    deps.triageTimeoutMs = 60_000;
     runs = new RunManager(deps);
     const other = new RunManager({ ...deps, project: "acme/gadgets", dataDir: mkdtempSync(join(tmpdir(), "shogun-cto-other-")) });
     let release!: (r: TriageSessionResult) => void;
     cto = () => new Promise((resolve) => (release = resolve));
     const first = await blocked();
-    await vi.waitFor(() => expect(asked).toHaveLength(1));
+    await vi.waitFor(() => expect(asked).toHaveLength(1), { timeout: 10_000 });
     const run2 = await other.start({ ...ISSUE, id: "8" }, "dispatcher");
     await other.onHook(run2.id, "Stop", { last_assistant_message: "BLOCKED: lint is red on main as well" });
     const second = db.openCards(run2.id, undefined, true)[0]!;
-    await vi.waitFor(() => expect(db.getCard(second.id)!.triage).toBe("question"));
+    await vi.waitFor(() => expect(db.getCard(second.id)!.triage).toBe("question"), { timeout: 10_000 });
     // The second waits its turn, pending, with no session of its own.
     expect(asked).toHaveLength(1);
     expect(db.getCard(second.id)!.status).toBe("pending");
@@ -486,7 +493,102 @@ describe("a hand-over", () => {
   it("that passed its review is the owner's: the CTO never reads it", async () => {
     const { card } = await handed("#7 Add a health endpoint: pull request #41 is ready, reviewed, nothing must change");
     expect(asked).toHaveLength(0);
-    expect(db.getCard(card.id)).toMatchObject({ status: "open", cto: null });
+    expect(db.getCard(card.id)).toMatchObject({ status: "open", cto: { verdict: "skipped", crosses: "merge" } });
+    // The skip is said once, with the gate's reason, and never again on a later start.
+    await new RunManager(deps).monitor();
+    expect(events("cto.skipped").map((e) => [e.actor, e.summary])).toEqual([["cto", `report: card ${card.id} not read: the pull request only waits for the merge, which is the owner's`]]);
+  });
+
+  it("decided from the card alone reaches the owner: the CTO could not look at the work", async () => {
+    cto = async () => json(decide({ choice: 0, line: "the reviewer asked for two fixes; sent it back to a builder", why: "both findings are required", confidence: "medium", checked: BLIND_CHECKED }));
+    const { card } = await handed("#7 Add a health endpoint: pull request #41 is ready, the reviewer asks for changes; review rounds used up");
+    expect(asked).toHaveLength(1);
+    expect(db.getCard(card.id)).toMatchObject({ status: "open", cto: { verdict: "escalated", why: expect.stringContaining("the CTO could not look at the work") } });
+    expect(events("report.back")).toEqual([]);
+    expect(events("cto.decided")).toEqual([]);
+    expect(phone.got).toHaveLength(1);
+  });
+
+  it("is shown the commits since the reviewer's verdict, the failing checks and where it stands", async () => {
+    const at = Date.parse("2026-12-10T09:00:00Z");
+    const commits = [
+      { sha: "aaaaaaaaa1", at, subject: "Add the health endpoint" },
+      { sha: "bbbbbbbbb2", at: at + 3_600_000, subject: "Test the endpoint and fix the status code" },
+    ];
+    tracker.pr = async (number) => ({ number, url: "https://github.com/acme/widgets/pull/41", state: "open", checks: "red", failed: ["lint"], branch: "shogun/7-add-a-health-endpoint", head: "bbbbbbbbb2", headAt: at + 3_600_000, mergeable: true, held: false, files: [], commits });
+    const run = await runs.start(ISSUE, "dispatcher");
+    db.updateRun(run.id, { role: "reviewer", head: "aaaaaaaaa1", status: "done", pr: 41, ended_at: Date.now() });
+    await sessions.kill(run.session);
+    const card = db.openCard({ project: "acme/widgets", run_id: run.id, kind: "report", question: "#7: pull request #41 is ready, the reviewer asks for changes; review rounds used up", choices: REPORT_CHOICES, status: "pending" });
+    db.triageCard(card.id, { triage: "failed" }, true);
+    cto = async () => json(decide({ choice: 1, line: "the findings were fixed in a later commit; had it read again", why: "bbbbbbbbb adds the test the reviewer asked for", checked: ["the commits since the verdict: bbbbbbbbb tests the endpoint"] }));
+    await new RunManager(deps).monitor();
+    await settled(card.id);
+    const prompt = asked[0]!.prompt;
+    expect(prompt).toContain("1 commit since the reviewer's verdict (the reviewer read aaaaaaaaa)");
+    expect(prompt).toContain("- bbbbbbbbb 2026-12-10 10:00 Test the endpoint and fix the status code");
+    expect(prompt).toContain("failing checks: lint");
+    // The fake workspace lends no reading checkout and the run's worktree is no checkout: the prompt says so.
+    expect(prompt).toContain("your checkout: none, an empty folder");
+    // What it named it read counts: the gate lets the choice through (no reviewer runs in this project to apply it).
+    expect(db.getCard(card.id)!.cto!.why).not.toMatch(/could not look at the work/);
+  });
+
+  it("whose pull request moved while the CTO read it is the owner's: the decision rested on an older head", async () => {
+    let head = "1f3a9c0";
+    tracker.pr = async (number) => ({ number, url: "https://github.com/acme/widgets/pull/41", state: "open", checks: "green", branch: "shogun/7-add-a-health-endpoint", head, mergeable: true, held: false, files: [] });
+    cto = async () => {
+      head = "9d8c7b6";
+      return json(decide({ choice: 0, line: "the review asks for a test; sent it back to a builder", why: "the change is small" }));
+    };
+    const { card } = await handed("#7 Add a health endpoint: pull request #41 is ready, the reviewer asks for changes; review rounds used up");
+    expect(db.getCard(card.id)).toMatchObject({ status: "open", cto: { verdict: "escalated", why: expect.stringMatching(/moved from 1f3a9c0 to 9d8c7b6 while the CTO read it/) } });
+    expect(events("report.back")).toEqual([]);
+  });
+
+  it("whose run's worktree is gone is read in the shared reading checkout, at the pull request's head", async () => {
+    const reading = mkdtempSync(join(tmpdir(), "shogun-cto-reading-"));
+    mkdirSync(join(reading, ".git"));
+    const wanted: unknown[] = [];
+    deps.workspace = Object.assign(new FakeWorkspace(), {
+      reading: async (name: string, want: unknown) => {
+        wanted.push([name, want]);
+        return { dir: reading, at: "1f3a9c0", wanted: true };
+      },
+    });
+    cto = async () => json(decide({ choice: 1, line: "read again", why: "the head moved on" }));
+    const { card, run } = await handed("#7 Add a health endpoint: pull request #41 is ready, the reviewer asks for changes; review rounds used up");
+    expect(wanted).toEqual([["cto", { sha: "1f3a9c0", pr: 41, branch: run.branch }]]);
+    expect(asked[0]!.run).toEqual({ id: run.id, workdir: reading });
+    expect(asked[0]!.prompt).toContain("your checkout: read-only, of pull request #41 at 1f3a9c0");
+    expect(db.getCard(card.id)!.cto).toMatchObject({ verdict: "decided" });
+  });
+});
+
+describe("the project's question that was open before the CTO could read it", () => {
+  const stuck = () => [{ issue: ISSUE, blockers: ["41"] }];
+
+  it("is read once after a start or once the CTO is turned on, and never again", async () => {
+    on = false;
+    await runs.stuck(stuck());
+    await runs.stuck(stuck());
+    const card = db.openCards(undefined, "acme/widgets")[0]!;
+    expect(card).toMatchObject({ kind: "stuck", status: "open", cto: null });
+    await runs.monitor();
+    expect(asked).toHaveLength(0);
+    // Turned on while the daemon runs: the next pass offers it.
+    on = true;
+    cto = async () => json({ verdict: "escalate", line: "which first is a product call", why: "two orders are defensible", crosses: "scope" });
+    await runs.monitor();
+    await vi.waitFor(() => expect(asked).toHaveLength(1));
+    await settled(card.id);
+    expect(db.getCard(card.id)).toMatchObject({ status: "open", cto: { verdict: "escalated" } });
+    expect(events("cto.again").map((e) => e.summary)).toEqual([`stuck: card ${card.id} read now, it was open before the CTO could read it`]);
+    // Read once: neither a later pass nor a restart reads it again.
+    await runs.monitor();
+    await new RunManager(deps).monitor();
+    expect(asked).toHaveLength(1);
+    expect(events("cto.again")).toHaveLength(1);
   });
 });
 

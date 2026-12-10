@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { checkCto, CROSSES, CtoLine, type CtoContext, ctoCardText, type CtoVerdict, CTO_KINDS, decidable, decisionCrosses, decisionsText, decisionsView, escalationText, hardLine, isDecision, overruleText, parseCtoVerdict } from "../src/core/cto.ts";
+import { checkCto, CROSSES, CtoLine, type CtoContext, ctoCardText, type CtoVerdict, CTO_KINDS, decidable, decisionCrosses, decisionsText, decisionsView, escalationText, evidence, hardLine, READ_ONCE, isDecision, overruleText, parseCtoVerdict } from "../src/core/cto.ts";
 import { BY_HAND, GRANT, grantChoices } from "../src/core/grants.ts";
 import { REPORT_CHOICES } from "../src/core/report-answer.ts";
 import { resultUsage } from "../src/core/triage.ts";
@@ -347,5 +347,44 @@ describe("the machine's line", () => {
     await expect(failed).rejects.toThrow("boom");
     expect(await next).toBe("fine");
     expect(line.size).toBe(0);
+  });
+});
+
+describe("what it looked at", () => {
+  const card = { kind: "report" as const, question: "#991: pull request #999 is ready, the reviewer asks for changes; review rounds used up", choices: [{ label: "send it back to a builder" }, { label: "read it again" }, { label: "merge once green" }] };
+  const ctx = { choices: card.choices, live: false, ask: [] };
+  const verdict = (checked: string[], more: Partial<CtoVerdict> = {}): CtoVerdict => ({ verdict: "decided", line: "sent it back to a builder to fix both", why: "both findings are required", checked, confidence: "medium", choice: 0, answer: null, choices: [], crosses: null, pattern: "review changes left undone", scope: null, ...more });
+  /** The `checked` list of the CTO's first real decision, 2026-12-10: it decided without reading anything. */
+  const BLIND_CHECKED = ["the card and the reviewer's last message only", "gh pr checks / gh pr view: could not run, gh config is unreadable in this sandbox", "the checkout: empty shogun-triage branch, no code to read"];
+
+  it("counts what was read, never an entry that says it could not look or names the card alone", () => {
+    expect(evidence(BLIND_CHECKED)).toEqual([]);
+    expect(evidence([])).toEqual([]);
+    for (const entry of ["the card only", "the builder's last message", "unable to run gh", "gh pr view failed", "git log failed: not a repository", "no access to the repository", "the diff: not available", "n/a", "the pull request could not be read", "the worktree is an empty folder", "gh pr checks: failed to load config", "the sandbox refused gh: operation not permitted", "gh did not run", "the pull request: not read", "no diff to read"]) expect(evidence([entry]), entry).toEqual([]);
+    const read = ["the diff: no code changes outside src/health.ts", "the feed: the builder did not run the tests", "the diff against main", "gh pr checks: lint failed on a file the branch did not touch", "git log: 2 commits since the reviewer's verdict", "src/health.ts", "the refs line: #41 is closed", "the pull request's facts above: head 1f3a9c0, checks green", "gh run list --branch main"];
+    expect(evidence(read)).toEqual(read);
+    expect(evidence([...BLIND_CHECKED, "gh pr diff 999: the two findings are fixed in 4c1d2e3"])).toEqual(["gh pr diff 999: the two findings are fixed in 4c1d2e3"]);
+  });
+
+  it("turns a decision that checked nothing into an escalation, whatever its confidence", () => {
+    expect(checkCto(verdict(BLIND_CHECKED), card, ctx)).toEqual({ do: "escalate", why: expect.stringMatching(/^the CTO could not look at the work: what it listed names nothing it read beyond the card/), crosses: "unsure" });
+    expect(checkCto(verdict([], { confidence: "high" }), card, ctx)).toEqual({ do: "escalate", why: "the CTO could not look at the work: it listed nothing it read", crosses: "unsure" });
+    expect(checkCto(verdict(["gh pr diff 999: neither finding is fixed"]), card, ctx)).toEqual({ do: "answer", option: 0, label: "send it back to a builder" });
+  });
+
+  it("asks the same of a wait and a note, and lets an escalation through as said", () => {
+    const blocked = { kind: "blocked" as const, question: "waits for #41", choices: [] };
+    const ended = { choices: [], live: false, ask: [] };
+    expect(checkCto(verdict(["the card"], { verdict: "waits", on: "#41", choice: null }), blocked, ended)).toMatchObject({ do: "escalate", why: expect.stringContaining("could not look at the work") });
+    expect(checkCto(verdict(["the refs line: #41 is open and queued"], { verdict: "waits", on: "#41", choice: null }), blocked, ended)).toEqual({ do: "waits", on: "#41" });
+    expect(checkCto(verdict([], { verdict: "note", choice: null }), blocked, ended)).toMatchObject({ do: "escalate", why: expect.stringContaining("could not look at the work") });
+    expect(checkCto(verdict(["the refs line: #41 merged"], { verdict: "note", choice: null }), blocked, ended)).toEqual({ do: "note" });
+    expect(checkCto(verdict([], { verdict: "escalate", why: "I could not read the pull request", crosses: "unsure" }), card, ctx)).toEqual({ do: "escalate", why: "I could not read the pull request", crosses: "unsure" });
+  });
+
+  it("a card it was only kept from before is not one it read", () => {
+    const skipped = { verdict: "skipped" as const, by: "cto" as const, at: 1, line: "", why: "the pull request only waits for the merge, which is the owner's", checked: [] };
+    expect(decidable({ ...card, cto: skipped }, ctx)).toBeNull();
+    expect(decidable({ ...card, cto: { ...skipped, verdict: "escalated" } }, ctx)).toEqual({ why: READ_ONCE, crosses: "unsure" });
   });
 });

@@ -780,6 +780,11 @@ export class Db {
     return Number(r.changes) ? this.getCard(id) : null;
   }
 
+  /** An open card the CTO never read, nor was offered, goes back to pending for it. False when it is not open or carries a record. */
+  pendForCto(id: number): boolean {
+    return this.db.prepare("UPDATE cards SET status = 'pending' WHERE id = ? AND status = 'open' AND cto IS NULL").run(id).changes > 0;
+  }
+
   /** A pending card nobody reads any more opens as it is, for the owner. */
   openPending(id: number): Card | null {
     const r = this.db.prepare("UPDATE cards SET status = 'open' WHERE id = ? AND status = 'pending'").run(id);

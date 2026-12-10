@@ -174,8 +174,11 @@ function ownRepository(owner, repo, project) {
   return !project || `${owner}/${repo}`.toLowerCase() === project.toLowerCase();
 }
 
-/** Why a gh api call is refused, or null: reads anywhere, writes only to the endpoints and mutations a run needs. */
-function apiRefusal(rest, project, live) {
+/** What a session that only reads GitHub is told of a gh command that writes (`SHOGUN_GH_READS`: triage, the CTO, the probe). */
+const READS_ONLY = "this session only reads GitHub: gh pr view, checks and diff, gh run list and view, gh issue view, and gh api GETs";
+
+/** Why a gh api call is refused, or null: reads anywhere, writes only to the endpoints and mutations a run needs; with `reads`, no write at all. */
+function apiRefusal(rest, project, live, reads = false) {
   const endpoint = (positionals(rest, API_VALUED)[0] ?? "").replace(/^\/+/, "").replace(/\?.*$/, "");
   const fields = flagValues(rest, ["-f", "--raw-field", "-F", "--field"]);
   const input = flagValues(rest, ["--input"]).length > 0;
@@ -185,6 +188,7 @@ function apiRefusal(rest, project, live) {
     // A query the shell fills in (`"$(cat q.graphql)"`, `"$Q"`, backticks) is one the guard cannot read; graphql's own `$id` in single quotes is not.
     if (/[$`]/.test(query) && (live.substitution || live.backtick || live.variable)) return "a graphql query the shell fills in is refused: the guard cannot read it; write it out in single quotes";
     if (!/\bmutation\b/.test(query)) return null;
+    if (reads) return READS_ONLY;
     // Every field called with arguments, past the operation's name: the mutations, and any field they read with arguments.
     const called = [...query.replace(/\bmutation\s+\w+/g, "mutation").matchAll(/(\w+)\s*\(/g)].map((m) => m[1]);
     const other = called.find((c) => c !== "mutation" && !API_MUTATIONS.has(c));
@@ -192,6 +196,7 @@ function apiRefusal(rest, project, live) {
   }
   const method = (flagValues(rest, ["-X", "--method"]).at(-1) ?? (fields.length || input ? "POST" : "GET")).toUpperCase();
   if (method === "GET" || method === "HEAD") return null;
+  if (reads) return READS_ONLY;
   const write = method === "POST" ? API_WRITES.map((re) => endpoint.match(re)).find(Boolean) : undefined;
   if (!write) return "that gh api call writes where a run has no business: it writes comments, reviews that only comment, sub-issues and blocked-by only";
   if (!ownRepository(write[1], write[2], project)) return "a gh api call that writes to another repository is refused";
@@ -214,7 +219,7 @@ const WILDCARDS = "wildcards bash would expand (*, ?, […]) in a gh or git comm
 /** The pr and issue verbs that write to the repository. */
 const GH_WRITES = new Set(["create", "comment", "edit", "close", "reopen", "ready", "review"]);
 
-function ghRefusal(words, { labels = LABELS, branch = "", pr = "", project = "", runBranch, live = {}, submodule = "" } = {}) {
+function ghRefusal(words, { labels = LABELS, branch = "", pr = "", project = "", runBranch, live = {}, submodule = "", ghReads = false } = {}) {
   const gh = ghArgs(words);
   if (!gh) return null;
   if (submodule && !project) return "gh works in a submodule on GitHub only";
@@ -238,10 +243,12 @@ function ghRefusal(words, { labels = LABELS, branch = "", pr = "", project = "",
   const group = gh[j];
   if (group === undefined) return null;
   if (!Object.hasOwn(GH_MAY_RUN, group)) return `that gh command isn't one a run needs: gh ${group} is refused`;
-  if (group === "api") return apiRefusal(gh.slice(j + 1), project, live);
+  if (group === "api") return apiRefusal(gh.slice(j + 1), project, live, ghReads);
   const verbs = GH_MAY_RUN[group];
   const verb = verbs ? positionals(gh.slice(j + 1), GH_GLOBAL_VALUED)[0] : undefined;
   if (verb !== undefined && !verbs.has(verb)) return `that gh command isn't one a run needs: gh ${group} ${verb} is refused`;
+  // A session that only reads GitHub: no verb that writes, whatever the repository.
+  if (ghReads && (((group === "pr" || group === "issue") && GH_WRITES.has(verb)) || (group === "run" && verb === "rerun"))) return READS_ONLY;
   const args = verb === undefined ? gh.slice(j + 1) : gh.slice(gh.indexOf(verb, j + 1) + 1);
   if (group === "browse" && args.includes("--")) return "gh browse with -- is refused";
   // gh auth status may say who is logged in, never print the token.
@@ -1380,9 +1387,10 @@ function cdSubmodule(command, worktree, cwd) {
  * (`signsCommits`), so a commit is made through git commit alone (`signingRefusal`). `runBranch`: the
  * branch a workflow run ran on, by its id, for gh run rerun (`runBranchOf`). `issues`: a run's session,
  * which has `shogun-issue` (`SHOGUN_ISSUES`), held to `issueRefusal` with `issueNames`, the file names it reads no body from.
+ * `ghReads`: a headless session that only reads (`SHOGUN_GH_READS`: triage, the CTO, the probe): no gh command that writes, no commit.
  */
 export function refusal(line, options = {}, depth = 0) {
-  const { baseBranch = "", readOnly = false, envFile = "", branch = "", pr = "", daemonFile = "", port = 0, labels = LABELS, project = "", cwd = "", worktree = cwd, tmp = process.env.TMPDIR ?? "", remotes, ownRepo, otherRepo = "", submodule = "", signing = false, runBranch, issues = false, issueNames = [] } = options;
+  const { baseBranch = "", readOnly = false, envFile = "", branch = "", pr = "", daemonFile = "", port = 0, labels = LABELS, project = "", cwd = "", worktree = cwd, tmp = process.env.TMPDIR ?? "", remotes, ownRepo, otherRepo = "", submodule = "", signing = false, runBranch, issues = false, issueNames = [], ghReads = false } = options;
   // env -S takes a whole command line as one word: unwrap it, so every check reads what it runs.
   const command = withAliases(line).replace(/\benv((?:\s+-[^\sS-][^\s]*|\s+--(?!split-string)[^\s]+)*)\s+(?:-S\s*|--split-string(?:=|\s+))(?:'([^']*)'|"([^"]*)"|(\S+))/g, (_, opts, a, b, c) => `env${opts ?? ""} ${a ?? b ?? c}`);
   // Every rule reads the command's words as bash reads them; the text as written is read too.
@@ -1405,12 +1413,13 @@ export function refusal(line, options = {}, depth = 0) {
   if (daemonFile && texts.some((t) => namesPath(t, dirname(daemonFile)))) return "reaching shogun-flow itself is refused";
   if (port && texts.some((t) => new RegExp(`(127\\.0\\.0\\.1|localhost|0\\.0\\.0\\.0|\\[::1\\]):${port}\\b`).test(t))) return "reaching shogun-flow itself is refused";
   if (readOnly && texts.some((t) => /\bgit\b[^|;&]*\spush\b/.test(t))) return "this session only reads: pushing is refused";
+  if (ghReads && lines.some((words) => program(words).name === "git" && program(words).args.includes("commit"))) return "this session only reads: committing is refused";
   if (madeUpProgram(command)) return "a program name bash would make up from braces or wildcards is refused: write it out";
   const live = liveExpansions(command);
   // After a cd on the same line, a relative path no longer resolves against `cwd`.
   const moved = lines.some((words) => ["cd", "pushd"].includes(program(words).name));
   for (const words of lines) {
-    const why = pushRefusal(words, baseBranch, branch, submodule) ?? ghRefusal(words, { labels, branch, pr, project, runBranch, live, submodule }) ?? gitRefusal(words) ?? linkRefusal(words, { cwd, worktree, moved });
+    const why = pushRefusal(words, baseBranch, branch, submodule) ?? ghRefusal(words, { labels, branch, pr, project, runBranch, live, submodule, ghReads }) ?? gitRefusal(words) ?? linkRefusal(words, { cwd, worktree, moved });
     if (why) return why;
   }
   return outsideRefusal(command, { cwd, tmp, remotes, ownRepo, otherRepo }) ?? (signing ? signingRefusal(command) : null) ?? (issues ? issueRefusal(command, worktree, tmp, { cwd, names: issueNames }) : null);
@@ -1874,7 +1883,7 @@ if (direct) {
       const namesAt = process.argv.indexOf("--names");
       const names = namesAt > 0 ? JSON.parse(process.argv[namesAt + 1] ?? "[]") : [];
       const issues = env.SHOGUN_ISSUES === "1" && env.SHOGUN_HR !== "1" && env.SHOGUN_NO_COMMANDS !== "1";
-      const options = { baseBranch: env.SHOGUN_BASE_BRANCH, readOnly: env.SHOGUN_READ_ONLY === "1", envFile: env.SHOGUN_ENV_FILE, branch: env.SHOGUN_BRANCH, pr: /^\d+$/.test(env.SHOGUN_PR ?? "") ? env.SHOGUN_PR : "", daemonFile: env.SHOGUN_PORT_FILE, port, labels: env.SHOGUN_LABELS ? env.SHOGUN_LABELS.split(",") : LABELS, cwd, worktree, signing, issues, issueNames: names, ...here };
+      const options = { baseBranch: env.SHOGUN_BASE_BRANCH, readOnly: env.SHOGUN_READ_ONLY === "1", ghReads: env.SHOGUN_GH_READS === "1", envFile: env.SHOGUN_ENV_FILE, branch: env.SHOGUN_BRANCH, pr: /^\d+$/.test(env.SHOGUN_PR ?? "") ? env.SHOGUN_PR : "", daemonFile: env.SHOGUN_PORT_FILE, port, labels: env.SHOGUN_LABELS ? env.SHOGUN_LABELS.split(",") : LABELS, cwd, worktree, signing, issues, issueNames: names, ...here };
       // `--commit <json>`: a Codex session, whose sandbox closes the signing key, what a commit hook writes
       // outside the worktree, and git's login and `~/.ssh` for a push. A vetted git commit or push alone on its
       // line runs here, outside it, as Claude Code runs one; the json is what git is set to for it (`hooksPinned`: its hooks, `GIT_SAFE`).
