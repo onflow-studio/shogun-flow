@@ -6,6 +6,7 @@
 // The planner's session cannot reach Linear, so the daemon reads the issue's comments for it and
 // writes the plan it gives back into the description. Pull requests stay with the code host.
 import type { Check } from "../checks.ts";
+import { passWait } from "../core/pass.ts";
 import type { Issue, Tracker } from "../core/types.ts";
 import { commentsText } from "./comments.ts";
 
@@ -118,12 +119,15 @@ export class LinearTracker implements Tracker {
   private async gql<T>(query: string, variables: Record<string, unknown> = {}): Promise<T> {
     const key = this.key();
     if (!key) throw new Error(`${LINEAR_API_KEY_ENV} is not set: ${KEY_FIX}`);
-    const r = await this.fetch(this.endpoint, {
-      method: "POST",
-      headers: { "content-type": "application/json", authorization: key },
-      body: JSON.stringify({ query, variables }),
-      signal: AbortSignal.timeout(30_000),
-    });
+    // In a loop's pass the watchdog gave up on, the request is dropped with the pass.
+    const r = await passWait("the Linear API", (cancelled) =>
+      this.fetch(this.endpoint, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: key },
+        body: JSON.stringify({ query, variables }),
+        signal: cancelled ? AbortSignal.any([AbortSignal.timeout(30_000), cancelled]) : AbortSignal.timeout(30_000),
+      }),
+    );
     const body = (await r.json().catch(() => null)) as { data?: T; errors?: Array<{ message: string }> } | null;
     if (body?.errors?.length) throw new Error(`linear: ${body.errors.map((e) => e.message).join("; ").slice(0, 300)}`);
     if (!r.ok || !body?.data) throw new Error(`linear: HTTP ${r.status}`);

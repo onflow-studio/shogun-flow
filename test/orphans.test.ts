@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { LoopHealth, loopLine, STUCK_AFTER } from "../src/core/loops.ts";
+import { LoopHealth, loopLine, STUCK_AFTER, stuckLine } from "../src/core/loops.ts";
 import { markerIn, runIn } from "../src/adapters/processes.ts";
 import { commandLine, leftAlone, ORPHAN_AFTER_MS, orphansOf, OWNER_MARKER, staleWorktrees, under, worktreeStates, type Proc, type WorktreeState } from "../src/core/orphans.ts";
 
@@ -146,6 +146,46 @@ describe("the loops' health", () => {
     expect(h.restartsOf("dispatch")).toBe(1);
     // What the watchdog says of the stuck pass is read from before the restart.
     expect(stuck!.lastDone).toBeNull();
+  });
+
+  it("leaves a slow pass that keeps moving alone, and calls it stuck only once it has made no progress for its stuck time", () => {
+    const h = new LoopHealth();
+    h.add("monitor", 15_000, 90_000);
+    h.tick("monitor", 0);
+    // A pass under load: a step every 40 s, four minutes long, sixteen intervals.
+    for (let t = 40_000; t <= 240_000; t += 40_000) {
+      h.progress("monitor", t, `acme/widgets: the builder run on #${t / 40_000}`);
+      expect(h.stuck(t + 39_000)).toEqual([]);
+      expect(h.busy("monitor")).toBe(true);
+    }
+    // Something it waited for came back: progress, and the step it is on stays.
+    h.progress("monitor", 250_000);
+    expect(h.view()[0]).toMatchObject({ lastProgress: 250_000, doing: "acme/widgets: the builder run on #6" });
+    expect(h.stuck(339_999)).toEqual([]);
+    const [stuck] = h.stuck(340_000);
+    expect(stuck).toMatchObject({ name: "monitor", lastTick: 0, lastProgress: 250_000, doing: "acme/widgets: the builder run on #6" });
+    h.restarted("monitor", 340_000);
+    // The pass it gave up on reports nothing into the loop started since, and a new pass starts clean.
+    h.progress("monitor", 341_000, "acme/widgets: the merge line");
+    expect(h.view()[0]).toMatchObject({ running: false, lastProgress: 250_000 });
+    h.tick("monitor", 355_000);
+    expect(h.view()[0]).toMatchObject({ running: true, lastProgress: 355_000, doing: null });
+    expect(h.stuck(444_999)).toEqual([]);
+    expect(h.stuck(445_000).map((l) => l.name)).toEqual(["monitor"]);
+  });
+
+  it("says what a pass it gave up on was doing: how long it stood still, its step and what it waited for", () => {
+    const h = new LoopHealth();
+    h.add("monitor", 15_000, 90_000);
+    h.tick("monitor", 0);
+    expect(stuckLine(h.stuck(90_000)[0]!, 90_000)).toBe("the monitor loop made no progress in 90 s: the pass was cancelled and the loop started again");
+    h.progress("monitor", 30_000, "acme/widgets: following pull request #57");
+    const [stuck] = h.stuck(122_000);
+    expect(stuckLine(stuck!, 122_000, ["gh pr view 57 in widgets (92 s)"])).toBe(
+      "the monitor loop made no progress in 92 s, 122 s into its pass, on acme/widgets: following pull request #57, waiting for gh pr view 57 in widgets (92 s): the pass was cancelled and the loop started again",
+    );
+    expect(stuckLine(stuck!, 122_000, ["a (1 s)", "b (1 s)", "c (1 s)", "d (1 s)", "e (1 s)"])).toContain("waiting for a (1 s), b (1 s), c (1 s) and 2 more:");
+    expect(loopLine(h.view()[0]!, 60_000)).toBe("monitor: every 15 s, last 1 min ago (still working on acme/widgets: following pull request #57)");
   });
 
   it("says each loop's last tick in words", () => {

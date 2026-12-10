@@ -28,6 +28,7 @@ import { leftAlone, orphansOf, type Proc, staleWorktrees, worktreeStates, type W
 import { branchFor, classifyMessage, classifyPlan, classifyReview, classifySetup, endingOf, firstLine, followUps, issueOrder, issueRef, messageTail, PARKED, planDescription, RUN_BRANCH, SCHEDULED, screenChoices, screenExcerpt, textQuestion, transientApiError, trustPrompt, type Plan, type Review, type SetupDocs } from "./outcome.ts";
 import { closeRunDirs, makeRunDir, makeRunTmp, runTmp, SPOOL_FILES, writeLaunch, writePrivate } from "./rundir.ts";
 import { BUILT_IN_PLACES, CARD_PLACEHOLDERS, fillPrompt, placeOf, readsFiles, readsOnly, roleOnCards, rolesAt, type Place, type PlaceholderName, type Role } from "./roles.ts";
+import { passStep } from "./pass.ts";
 import { planWords } from "./plan-words.ts";
 import { NO_PORTS, portRange, stackEnv } from "./ports.ts";
 import { parseReportAnswer, REPORT_CHOICES } from "./report-answer.ts";
@@ -4781,6 +4782,8 @@ export class RunManager {
   /** What hooks cannot tell: a session that died (it is resumed, up to a limit), one held on a prompt, a turn left idle, checks that finished, a pull request that merged or turned red. */
   /** `now`: the clock a test passes; the monitor loop passes nothing. */
   async monitor(now = Date.now()): Promise<void> {
+    // Each step is the loop's progress, and where a pass the watchdog gave up on ends (`passStep`).
+    passStep(`${this.d.project}: listing its sessions`);
     const sessions = await this.d.sessions.list();
     if (!this.followedAt) this.closeSettledReports();
     if (now - Number(this.d.db.setting(`${this.d.project}:swept`) ?? 0) >= SWEEP_EVERY_MS) {
@@ -4801,6 +4804,7 @@ export class RunManager {
     const waking = now - this.wokeAt < WAKE_GRACE_MS;
     for (const listed of this.d.db.liveRuns(this.d.project)) {
       if (this.launching.has(listed.id)) continue;
+      passStep(`${this.d.project}: the ${listed.role} run on ${issueRef(listed.issue)}`);
       // What the run said while the daemon was away comes before any judgement of it.
       await this.readSpool(listed.id);
       let run = this.d.db.getRun(listed.id);
@@ -4908,12 +4912,21 @@ export class RunManager {
       }
     }
     // Before the follow, which would give a red one to a ci-fixer without saying the owner's merge is off.
+    passStep(`${this.d.project}: the owner's queued merges`);
     await this.ownerUpdates();
     if (now - this.followedAt >= (this.d.followEveryMs ?? 180_000)) {
       this.followedAt = now;
       const handed = this.handedOver();
-      for (const group of handed.values()) await this.follow(group);
-      for (const group of this.offBoard(handed).values()) await this.follow(group, false);
+      const following = (group: Run[]) => passStep(`${this.d.project}: following pull request #${group.at(-1)!.pr}`);
+      for (const group of handed.values()) {
+        following(group);
+        await this.follow(group);
+      }
+      for (const group of this.offBoard(handed).values()) {
+        following(group);
+        await this.follow(group, false);
+      }
+      passStep(`${this.d.project}: its open issues, parks, deploys and proposals`);
       // One read of the open issues a follow, for the cards whose issue moved on and the owner's tasks; none when neither asks.
       let read: Promise<Issue[] | null> | undefined;
       const issues = () => (read ??= this.openIssues());
@@ -4928,7 +4941,9 @@ export class RunManager {
       await this.autoAcceptProposals(now);
       await this.takeRecommended(now);
     }
+    passStep(`${this.d.project}: the merge line`);
     await this.landLine();
+    passStep(`${this.d.project}: the roles after a merge and on a clock`);
     await this.afterMerge(now);
     await this.scheduled(now);
   }

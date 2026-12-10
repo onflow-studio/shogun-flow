@@ -17,7 +17,8 @@ import { endProcess, listProcesses } from "../adapters/processes.ts";
 import { WorktreeWorkspace } from "../adapters/worktree.ts";
 import { baseAttribution } from "../adapters/attribution.ts";
 import { attributionOf } from "../core/attribution.ts";
-import { LoopHealth } from "../core/loops.ts";
+import { LoopHealth, stuckLine } from "../core/loops.ts";
+import { apart, inPass, Pass, PassCancelled, passStep } from "../core/pass.ts";
 import { SleepWatch } from "../core/clock.ts";
 import { deploySource, ensureDataDir, loadConfig, rolesOff } from "../config.ts";
 import { Db } from "../core/db.ts";
@@ -57,8 +58,10 @@ const MONITOR_SEC = 15;
 const MEASURE_SEC = 10;
 /** How often the dispatcher asks whether a project's interval has passed. */
 const TICK_SEC = 5;
-/** A dispatch pass running this long is stuck; its starts are awaited one after the other. */
+/** A dispatch pass with no progress for this long is stuck: a start waits on one command (a fetch, a submodule) for minutes. */
 const DISPATCH_STUCK_MS = 10 * 60_000;
+/** A monitor pass with no progress for this long is stuck: longer than one command's own time limit (a minute), so a slow `gh` ends by itself first. */
+const MONITOR_STUCK_MS = 90_000;
 /** How often an account's windows are read from its agent's CLI (Codex) between turns. */
 const WINDOWS_EVERY_MS = 5 * 60_000;
 /** The tmux socket sessions live on; tests point it elsewhere. */
@@ -531,6 +534,7 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
     dispatching = true;
     const pass = ++dispatchPass;
     try {
+      passStep("measuring the machine");
       const machine = await gauge.refresh();
       const own: ProjectPlan[] = [];
       const errors = new Map<string, string>();
@@ -538,6 +542,7 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
       for (const p of projects) {
         p.dispatchedAt = now;
         try {
+          passStep(`${p.project}: reading its queue`);
           const ready = await p.tracker.ready();
           const toPlan = rolesAt(p.roles(), "plan", rolesOff(p.config, p.roles())).length ? await p.tracker.toPlan() : [];
           // A start still preparing on an issue holds that issue as a live run does; the other starts hold only a place.
@@ -553,6 +558,7 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
           stuck.set(p.project, { unblock, onTheWay });
           own.push({ project: p.project, live: holds(p), plan, unblock });
         } catch (e) {
+          if (e instanceof PassCancelled) throw e;
           // It starts nothing, but its live runs still count against the machine's cap.
           errors.set(p.project, (e as Error).message);
           log.error(`dispatch: ${p.project}`, e);
@@ -580,6 +586,7 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
         const next = shared.get(p.project);
         if (next?.mode !== "live") continue;
         for (const issue of next.start) {
+          passStep(`${p.project}: starting ${issueRef(issue.id)}`);
           await (next.planning.includes(issue.id) ? p.runs.plan(issue, "dispatcher") : p.runs.start(issue, "dispatcher")).catch((e) => {
             db.addEvent(p.project, null, "dispatcher", "start.error", `${issueRef(issue.id)}: ${(e as Error).message}`);
             log.error(`start: ${p.project} ${issueRef(issue.id)}`, e);
@@ -587,6 +594,7 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
         }
         // A ready issue stuck on blockers nobody queued is the owner's question, asked once from the inbox.
         const seen = stuck.get(p.project);
+        passStep(`${p.project}: its stuck issues, parts and blockers`);
         if (seen) await p.runs.stuck(stuckOn(next, seen.onTheWay, seen.unblock), now).catch((e) => db.addEvent(p.project, null, "dispatcher", "stuck.error", (e as Error).message));
         // The parts of an issue the owner queued are queued with it: to build when written up, else to plan.
         if (seen) {
@@ -598,7 +606,7 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
         }
       }
     } catch (e) {
-      log.error("dispatch", e);
+      if (!(e instanceof PassCancelled)) log.error("dispatch", e);
       throw e;
     } finally {
       if (pass === dispatchPass) dispatching = false;
@@ -640,6 +648,8 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
   const file = serviceFile(serviceEnv());
   noteStart(db, [...served.values()].map((p) => p.project), { version: packageVersion(), service: !!file && existsSync(file) });
   const monitorFailed = (project: string, e: unknown) => {
+    // A pass the watchdog gave up on ends this way: the `loop.restarted` event says it.
+    if (e instanceof PassCancelled) return;
     db.addEvent(project, null, "monitor", "monitor.error", (e as Error).message);
     log.error(`monitor: ${project}`, e);
   };
@@ -707,11 +717,14 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
   const sleep = new SleepWatch(MONITOR_SEC * 1000, Date.now(), performance.now(), startedAt);
   // Each loop says when it ticked and when its work finished; the watchdog starts one again whose work never did.
   const health = new LoopHealth();
-  // A dispatch pass awaits its starts (a worktree, the agent's readiness, the claim), which take far longer than three ticks.
+  // A dispatch pass awaits its starts (a worktree, the agent's readiness, the claim), where one command may take minutes.
   health.add("dispatch", TICK_SEC * 1000, DISPATCH_STUCK_MS);
-  health.add("monitor", MONITOR_SEC * 1000);
+  health.add("monitor", MONITOR_SEC * 1000, MONITOR_STUCK_MS);
   health.add("gauge", MEASURE_SEC * 1000);
   const timers = new Map<string, NodeJS.Timeout>();
+  /** Each loop's pass at work (`src/core/pass.ts`): what the watchdog cancels. */
+  const passes = new Map<string, Pass>();
+  const everyProject = () => Promise.all([...served.values()].map((p) => p.runs.monitor().catch((e) => monitorFailed(p.project, e))));
   const loopWork: Record<string, () => Promise<unknown>> = {
     dispatch: () => dispatch((p) => Date.now() - p.dispatchedAt >= p.config.dispatch.intervalSec * 1000),
     monitor: async () => {
@@ -720,49 +733,70 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
       if (slept !== null) {
         woke = { at: now, ms: slept };
         for (const p of served.values()) p.runs.woke(now, slept);
-        void dispatch();
+        apart(() => void dispatch());
       }
-      await Promise.all([...served.values()].map((p) => p.runs.monitor().catch((e) => monitorFailed(p.project, e))));
-      for (const p of served.values()) for (const chat of [p.hr, p.pm]) void chat?.endIfIdle().catch((e) => log.error(`${chat.kind}: ${p.project}`, e));
-      // The accounts' windows from the agents that can be asked (Codex), paced; not awaited, so a slow CLI never holds the pass.
-      for (const a of home().accounts) void readWindows(a, now);
-      probe.collect();
-      probeEagerly();
+      await everyProject();
+      passStep("the chats, the accounts' windows and the sandbox probe");
+      // What the pass starts and does not wait for is not its own (`apart`): cancelling the pass leaves it alone.
+      apart(() => {
+        for (const p of served.values()) for (const chat of [p.hr, p.pm]) void chat?.endIfIdle().catch((e) => log.error(`${chat.kind}: ${p.project}`, e));
+        // The accounts' windows from the agents that can be asked (Codex), paced; not awaited, so a slow CLI never holds the pass.
+        for (const a of home().accounts) void readWindows(a, now);
+        probe.collect();
+        probeEagerly();
+      });
     },
-    gauge: () => gauge.refresh().catch((e) => log.error("machine gauge", e)),
+    gauge: () =>
+      gauge.refresh().catch((e) => {
+        if (e instanceof PassCancelled) throw e;
+        log.error("machine gauge", e);
+      }),
   };
   const everyMs: Record<string, number> = { dispatch: TICK_SEC * 1000, monitor: MONITOR_SEC * 1000, gauge: MEASURE_SEC * 1000 };
+  /** One pass of a loop, unless one is still at work; `work` is the loop's own unless given. */
+  const runPass = (name: string, work: () => Promise<unknown> = loopWork[name]!) => {
+    // One pass at a time: two monitors side by side judge one session from lists read at different moments. A slow pass is waited for; one that stopped moving is the watchdog's.
+    if (health.busy(name)) return;
+    health.tick(name, Date.now());
+    // Its steps and the commands it waits for are the loop's progress, and its signal reaches them.
+    const pass = new Pass(name, (step) => health.progress(name, Date.now(), step));
+    passes.set(name, pass);
+    void inPass(pass, work)
+      .catch(() => {})
+      .finally(() => {
+        pass.end();
+        // A pass the watchdog gave up on that ends later says nothing of the loop started since.
+        if (passes.get(name) !== pass) return;
+        passes.delete(name);
+        health.done(name, Date.now());
+      });
+  };
   const startLoop = (name: string) => {
     timers.set(
       name,
-      setInterval(() => {
-        // One pass at a time: two monitors side by side judge one session from lists read at different moments. A pass stuck for good is the watchdog's.
-        if (health.busy(name)) return;
-        health.tick(name, Date.now());
-        const restarts = health.restartsOf(name);
-        void loopWork[name]!()
-          .catch(() => {})
-          .finally(() => {
-            // A pass the watchdog gave up on that ends later says nothing of the loop started since.
-            if (health.restartsOf(name) === restarts) health.done(name, Date.now());
-          });
-      }, everyMs[name]),
+      setInterval(() => runPass(name), everyMs[name]),
     );
   };
   for (const name of Object.keys(loopWork)) startLoop(name);
-  // The watchdog: a loop whose work has run three intervals without finishing is started again, and the board is told.
+  // The watchdog: a loop whose pass has made no progress in its stuck time is cancelled and started again, and the board is told what it stood on.
   timers.set(
     "watchdog",
     setInterval(() => {
       const now = Date.now();
       for (const l of health.stuck(now)) {
+        // Cancelled before anything starts again: its commands are killed, its requests dropped, and what is left of it ends at its next step,
+        // well before the loop's next tick, a whole interval from here. So no two passes of a loop work side by side.
+        const pass = passes.get(l.name);
+        const line = stuckLine(l, now, pass?.waiting(now));
+        passes.delete(l.name);
+        pass?.cancel();
         clearInterval(timers.get(l.name));
         if (l.name === "dispatch") dispatching = false;
         health.restarted(l.name, now);
         startLoop(l.name);
         const first = ordered()[0];
-        if (first) db.addEvent(first.project, null, "daemon", "loop.restarted", `the ${l.name} loop had not finished a pass in ${Math.round((now - (l.lastDone ?? l.lastTick ?? now)) / 1000)} s: started again`);
-        log.line(`loop ${l.name} restarted`);
+        if (first) db.addEvent(first.project, null, "daemon", "loop.restarted", line);
+        log.line(`loop ${l.name} restarted: ${line}`);
       }
       void sendDigest(now).catch((e) => log.error("digest", e));
     }, MONITOR_SEC * 1000),
@@ -779,7 +813,8 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
     }, SAMPLE_MS),
   );
   void dispatch().catch(() => {});
-  for (const p of served.values()) void p.runs.monitor().catch((e) => monitorFailed(p.project, e));
+  // The first look at the runs is the monitor loop's first pass: its next tick waits for it.
+  runPass("monitor", everyProject);
 
   // ---- API ----
   const app = makeApi({

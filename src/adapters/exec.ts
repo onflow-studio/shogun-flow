@@ -1,7 +1,8 @@
 import { execFile } from "node:child_process";
 import { accessSync, constants, statSync } from "node:fs";
-import { delimiter, isAbsolute, join } from "node:path";
+import { basename, delimiter, isAbsolute, join } from "node:path";
 import { promisify } from "node:util";
+import { PassCancelled, passWait } from "../core/pass.ts";
 
 const pexec = promisify(execFile);
 
@@ -11,12 +12,23 @@ export interface ExecResult {
   stderr: string;
 }
 
-/** Runs a command and never throws: a failure is a non-zero code with its stderr. */
+/** A command in a few words, for what a loop's pass says it waits for: the program, its first plain arguments (no flag, no `key=value`), its folder. */
+export function commandWords(cmd: string, args: string[], cwd?: string): string {
+  const plain = args.filter((a) => !a.startsWith("-") && !a.includes("=")).slice(0, 3);
+  return `${[cmd, ...plain].join(" ").slice(0, 60)}${cwd ? ` in ${basename(cwd)}` : ""}`;
+}
+
+/**
+ * Runs a command and never throws: a failure is a non-zero code with its stderr. But in a loop's
+ * pass the watchdog gave up on (`src/core/pass.ts`): the command is killed, or not started, and
+ * `PassCancelled` ends the pass there, so a killed command is never read as one that failed.
+ */
 export async function exec(cmd: string, args: string[], cwd?: string, timeoutMs = 60_000): Promise<ExecResult> {
   try {
-    const { stdout, stderr } = await pexec(cmd, args, { cwd, timeout: timeoutMs, maxBuffer: 10 * 1024 * 1024 });
+    const { stdout, stderr } = await passWait(commandWords(cmd, args, cwd), (signal) => pexec(cmd, args, { cwd, timeout: timeoutMs, maxBuffer: 10 * 1024 * 1024, signal }));
     return { code: 0, stdout, stderr };
   } catch (e) {
+    if (e instanceof PassCancelled) throw e;
     const err = e as { code?: number | string; stdout?: string; stderr?: string; message: string };
     return { code: typeof err.code === "number" ? err.code : 1, stdout: err.stdout ?? "", stderr: err.stderr || err.message };
   }
