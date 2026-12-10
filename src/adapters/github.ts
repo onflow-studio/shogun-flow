@@ -3,7 +3,9 @@
 // carries the ready label), and GitHub as the code host of every setup's pull requests.
 import type { BaseChecks, Checks, CodeHost, DeployJob, DeployRun, Issue, MergeMethod, PrState, Tracker } from "../core/types.ts";
 import { commentsText } from "./comments.ts";
-import { exec, type ExecResult } from "./exec.ts";
+import { expected } from "../log.ts";
+import type { ExecResult } from "./exec.ts";
+import { ghRun, IdlePace, isPaused, readTrouble, splitResponse } from "./gh-backoff.ts";
 
 export interface GithubLabels {
   ready: string;
@@ -92,10 +94,26 @@ const DEPENDENCY_CHUNK = 50;
 
 type Run = (args: string[], cwd: string) => Promise<ExecResult>;
 
-const ghRun: Run = (args, cwd) => exec("gh", args, cwd);
+/** How long one read answers the same read again: a pass asks for the same lists and pull requests several times in a row. */
+const PASS_MS = 5_000;
+/** The answers `get` keeps with their ETags, the oldest dropped past this many. */
+const ETAGS_MAX = 300;
+
+/**
+ * A failed call as an error. GitHub's own troubles (a rate limit, the host out of reach) are
+ * expected: the log keeps one line of them, and nothing of a call held back while the calls are paused.
+ */
+function failed(what: string, stderr: string): Error {
+  const text = stderr.trim().slice(0, 300);
+  const e = new Error(`${what}: ${text}`);
+  return isPaused(text) ? expected(e, true) : readTrouble(text, 0) ? expected(e) : e;
+}
 
 /** `gh` in the repository, throwing with its reason when it fails. */
 class Gh {
+  /** What each `get` last answered, by its address and filter, with the ETag it came with. */
+  private etags = new Map<string, { etag: string; body: string }>();
+
   constructor(
     protected repo: string,
     protected run: Run,
@@ -103,8 +121,27 @@ class Gh {
 
   protected async gh(args: string[]): Promise<string> {
     const r = await this.run(args, this.repo);
-    if (r.code !== 0) throw new Error(`gh ${args.slice(0, 2).join(" ")}: ${r.stderr.trim().slice(0, 300)}`);
+    if (r.code !== 0) throw failed(`gh ${args.slice(0, 2).join(" ")}`, r.stderr);
     return r.stdout;
+  }
+
+  /**
+   * A read through `gh api`, as a conditional request: the ETag of the last answer goes with it, and
+   * GitHub's 304 (which it does not count against the rate limit) means that answer still stands.
+   */
+  protected async get(path: string, jq: string): Promise<string> {
+    const key = `${path}\n${jq}`;
+    const kept = this.etags.get(key);
+    const r = await this.run(["api", path, "--jq", jq, "-i", ...(kept ? ["-H", `If-None-Match: ${kept.etag}`] : [])], this.repo);
+    const { status, etag, body } = splitResponse(r.stdout);
+    if (kept && status === 304) return kept.body;
+    if (r.code !== 0) throw failed(`gh api ${path}`, r.stderr);
+    if (etag) {
+      this.etags.delete(key);
+      this.etags.set(key, { etag, body });
+      if (this.etags.size > ETAGS_MAX) this.etags.delete(this.etags.keys().next().value!);
+    }
+    return body;
   }
 
   /** Creates the labels that are missing; an existing one keeps its colour and description. */
@@ -120,16 +157,80 @@ class Gh {
   }
 }
 
+type Queue = "ready" | "plan" | "next";
+
+/** The three queues in one query: the ready issues with what they wait for, the issues to plan, the next list; the 50 newest of each, as `gh issue list` reads them. */
+const QUEUES_QUERY = (() => {
+  const linked = "nodes { number state repository { nameWithOwner } }";
+  const list = (label: string, more = "") => `issues(first: 50, states: OPEN, filterBy: { labels: [$${label}] }, orderBy: { field: CREATED_AT, direction: DESC }) { nodes { ...I ${more} } }`;
+  return `query($owner: String!, $name: String!, $ready: String!, $plan: String!, $next: String!) { repository(owner: $owner, name: $name) { nameWithOwner ready: ${list("ready", `blockedBy(first: 50) { ${linked} } subIssues(first: 100) { ${linked} }`)} plan: ${list("plan")} next: ${list("next")} } } fragment I on Issue { number title body url state labels(first: 100) { nodes { name } } }`;
+})();
+
+type GhQueued = Omit<GhIssue, "labels"> & { labels: { nodes: Array<{ name: string }> } | null; blockedBy?: { nodes: GhLinked[] }; subIssues?: { nodes: GhLinked[] } };
+
 export class GithubTracker extends Gh implements Tracker {
   readonly kind = "github";
+  /** How quiet the repository is: its queues, and its open issues, are read less often while nothing is to do. */
+  private pace = new IdlePace();
+  private queues: { at: number; key: string; lists: Promise<Record<Queue, Issue[]>> } | null = null;
+  private opened: { at: number; issues: Issue[] } | null = null;
 
   constructor(
     repo: string,
     private labels: () => GithubLabels,
     private commentsOn: () => boolean,
     run: Run = ghRun,
+    private now: () => number = Date.now,
   ) {
     super(repo, run);
+  }
+
+  /** A sign of activity on the project (a run at work, the owner on its page, a hook): the next reads are not put off. */
+  active(): void {
+    this.pace.active();
+  }
+
+  /** The tracker was written to: what was read before no longer stands. */
+  private changed(): void {
+    this.queues = null;
+    this.opened = null;
+    this.pace.active();
+  }
+
+  /**
+   * One of the queues, from one read of the three: a pass asks for them in a row (`PASS_MS`), and a
+   * repository with nothing ready and nothing to plan is read again only after its pace's interval.
+   */
+  private async queue(which: Queue): Promise<Issue[]> {
+    const l = this.labels();
+    const key = [l.ready, l.plan, l.next].join("\n");
+    const now = this.now();
+    let kept = this.queues;
+    if (!kept || kept.key !== key || now - kept.at >= Math.max(PASS_MS, this.pace.interval())) {
+      const mine = { at: now, key, lists: this.readQueues(l) };
+      kept = this.queues = mine;
+      mine.lists.then(
+        (q) => this.pace.read(!q.ready.length && !q.plan.length),
+        () => {
+          if (this.queues === mine) this.queues = null;
+        },
+      );
+    }
+    return (await kept.lists)[which].map((i) => ({ ...i }));
+  }
+
+  private async readQueues(l: GithubLabels): Promise<Record<Queue, Issue[]>> {
+    const out = JSON.parse(await this.gh(["api", "graphql", "-F", "owner={owner}", "-F", "name={repo}", "-f", `ready=${l.ready}`, "-f", `plan=${l.plan}`, "-f", `next=${l.next}`, "-f", `query=${QUEUES_QUERY}`])) as {
+      data?: { repository?: ({ nameWithOwner: string } & Record<Queue, { nodes: GhQueued[] }>) | null };
+    };
+    const repo = out.data?.repository;
+    if (!repo) throw new Error("gh api graphql: the repository's queues did not come back");
+    const open = (nodes: GhLinked[]) => nodes.filter((n) => n.state === "OPEN").map((n) => (n.repository.nameWithOwner === repo.nameWithOwner ? String(n.number) : `${n.repository.nameWithOwner}#${n.number}`));
+    const list = (nodes: GhQueued[]) =>
+      nodes
+        .map((n) => ({ ...toIssue({ number: n.number, title: n.title, body: n.body, url: n.url, state: n.state, labels: n.labels?.nodes ?? [] }), ...(n.blockedBy && n.subIssues ? { blockedBy: open(n.blockedBy.nodes), openChildren: open(n.subIssues.nodes) } : {}) }))
+        .sort((a, b) => Number(a.id) - Number(b.id));
+    return { ready: list(repo.ready.nodes), plan: list(repo.plan.nodes), next: list(repo.next.nodes) };
   }
 
   async setup(): Promise<string[]> {
@@ -147,13 +248,17 @@ export class GithubTracker extends Gh implements Tracker {
   }
 
   async ready(): Promise<Issue[]> {
-    return this.withDependencies(await this.labelled(this.labels().ready));
+    return this.queue("ready");
   }
 
-  /** Every open issue, oldest first, with what it waits for. The first 500: a backlog beyond that is audited in part. */
+  /** Every open issue, oldest first, with what it waits for. The first 500: a backlog beyond that is audited in part. A quiet repository's are kept for its pace's interval. */
   async open(): Promise<Issue[]> {
+    const now = this.now();
+    if (this.opened && now - this.opened.at < this.pace.interval()) return this.opened.issues.map((i) => ({ ...i }));
     const out = await this.gh(["issue", "list", "--state", "open", "--limit", "500", "--json", ISSUE_FIELDS]);
-    return this.withDependencies((JSON.parse(out) as GhIssue[]).map(toIssue).sort((a, b) => Number(a.id) - Number(b.id)));
+    const issues = await this.withDependencies((JSON.parse(out) as GhIssue[]).map(toIssue).sort((a, b) => Number(a.id) - Number(b.id)));
+    this.opened = { at: now, issues };
+    return issues.map((i) => ({ ...i }));
   }
 
   /**
@@ -182,12 +287,12 @@ export class GithubTracker extends Gh implements Tracker {
   }
 
   async toPlan(): Promise<Issue[]> {
-    return this.labelled(this.labels().plan);
+    return this.queue("plan");
   }
 
   /** Oldest first: the owner's rank on the board orders them, not the tracker. */
   async next(): Promise<Issue[]> {
-    return this.labelled(this.labels().next);
+    return this.queue("next");
   }
 
   async working(): Promise<string[]> {
@@ -231,7 +336,9 @@ export class GithubTracker extends Gh implements Tracker {
     const args = ["issue", "edit", issue];
     if (add) args.push("--add-label", add);
     for (const r of remove) args.push("--remove-label", r);
+    this.changed();
     await this.gh(args);
+    this.changed();
     if (comment || this.commentsOn()) await this.gh(["issue", "comment", issue, "--body", note]);
   }
 
@@ -260,6 +367,7 @@ export class GithubTracker extends Gh implements Tracker {
   /** Filed with no label: `gh issue create` prints the new issue's address, its number at the end. */
   async create(title: string, body: string): Promise<Issue> {
     const url = (await this.gh(["issue", "create", "--title", title, "--body", body])).trim().split("\n").pop()!.trim();
+    this.changed();
     const number = url.match(/\/issues\/(\d+)$/)?.[1];
     if (!number) throw new Error(`gh issue create: no issue address in its answer`);
     return { id: number, title, body, url, labels: [] };
@@ -269,11 +377,13 @@ export class GithubTracker extends Gh implements Tracker {
   async close(issue: string, note: string, of?: string): Promise<void> {
     const named = !of || new RegExp(`#${of}\\b`).test(note);
     await this.gh(["issue", "close", issue, "--reason", "not planned", "--comment", named ? note : `${note}\n\nDuplicate of #${of}.`]);
+    this.changed();
   }
 
   /** Closed as completed, the note as its comment: the owner did the task. */
   async complete(issue: string, note: string): Promise<void> {
     await this.gh(["issue", "close", issue, "--reason", "completed", "--comment", note]);
+    this.changed();
   }
 
   /** The label on the issue, made first when the repository has none of that name; the note as its comment. */
@@ -335,14 +445,34 @@ export function onPullRequests(workflow: string): boolean {
 export class GithubCodeHost extends Gh implements CodeHost {
   readonly kind = "github";
   private expected: { at: number; value: boolean } | null = null;
+  /** Each pull request as last read, for the reads of the same pass (`PASS_MS`). */
+  private prs = new Map<number, { at: number; state: Promise<PrState | null> }>();
+  /** Each pull request's base branch, which rarely changes: kept as long as `expected`. */
+  private bases = new Map<number, { at: number; name: string }>();
 
   constructor(
     repo: string,
     /** A pull request carrying it is never merged by the daemon. */
     private holdLabel: () => string,
     run: Run = ghRun,
+    private now: () => number = Date.now,
   ) {
     super(repo, run);
+  }
+
+  /** A sign of activity (an agent's hook, the owner's click): what follows reads the pull requests as they are now, not as a pass just read them. */
+  active(): void {
+    this.prs.clear();
+  }
+
+  /** A write: what was read of the pull requests before no longer stands. */
+  private async wrote(args: string[]): Promise<string> {
+    this.prs.clear();
+    try {
+      return await this.gh(args);
+    } finally {
+      this.prs.clear();
+    }
   }
 
   async repoInfo(): Promise<{ slug: string; baseBranch: string }> {
@@ -359,11 +489,28 @@ export class GithubCodeHost extends Gh implements CodeHost {
     return (JSON.parse(out) as Array<{ number: number }>)[0]?.number ?? null;
   }
 
+  /** A pull request, read once for the reads a pass makes of it in a row. */
   async pr(number: number): Promise<PrState | null> {
+    const now = this.now();
+    let kept = this.prs.get(number);
+    if (!kept || now - kept.at >= PASS_MS) {
+      for (const [n, old] of this.prs) if (now - old.at >= PASS_MS) this.prs.delete(n);
+      const mine = { at: now, state: this.readPr(number) };
+      kept = mine;
+      this.prs.set(number, mine);
+      mine.state.catch(() => {
+        if (this.prs.get(number) === mine) this.prs.delete(number);
+      });
+    }
+    const state = await kept.state;
+    return state && structuredClone(state);
+  }
+
+  private async readPr(number: number): Promise<PrState | null> {
     const r = await this.run(["pr", "view", String(number), "--json", "number,url,state,mergedAt,statusCheckRollup,headRefName,headRefOid,mergeable,isDraft,labels,files,changedFiles,commits"], this.repo);
     if (r.code !== 0) {
       if (/Could not resolve to a PullRequest|\bHTTP 404\b/i.test(r.stderr)) return null;
-      throw new Error(`gh pr view: ${r.stderr.trim().slice(0, 300)}`);
+      throw failed("gh pr view", r.stderr);
     }
     const pr = JSON.parse(r.stdout) as { number: number; url: string; state: string; mergedAt: string | null; statusCheckRollup: RollupItem[] | null; headRefName: string; headRefOid: string; mergeable: string; isDraft?: boolean; labels: Array<{ name: string }> | null; files: Array<{ path: string }> | null; changedFiles: number; commits?: Array<{ oid: string; committedDate: string }> };
     const files = (pr.files ?? []).map((f) => f.path);
@@ -405,20 +552,20 @@ export class GithubCodeHost extends Gh implements CodeHost {
   }
 
   async merge(pr: number, method: MergeMethod, head: string): Promise<void> {
-    await this.gh(["pr", "merge", String(pr), `--${method}`, "--match-head-commit", head]);
+    await this.wrote(["pr", "merge", String(pr), `--${method}`, "--match-head-commit", head]);
   }
 
   async readyForReview(pr: number): Promise<void> {
-    await this.gh(["pr", "ready", String(pr)]);
+    await this.wrote(["pr", "ready", String(pr)]);
   }
 
   async updateBranch(pr: number, head: string): Promise<void> {
-    await this.gh(["api", "--method", "PUT", `repos/{owner}/{repo}/pulls/${pr}/update-branch`, "-f", `expected_head_sha=${head}`]);
+    await this.wrote(["api", "--method", "PUT", `repos/{owner}/{repo}/pulls/${pr}/update-branch`, "-f", `expected_head_sha=${head}`]);
   }
 
   /** The base branch's head, its check runs and its commit statuses there, as one rollup. */
   async baseChecks(base: string, deployWorkflow: string | null = null): Promise<BaseChecks> {
-    const commit = JSON.parse(await this.gh(["api", `repos/{owner}/{repo}/commits/${encodeURIComponent(base)}`, "--jq", "{sha, html_url}"])) as { sha: string; html_url: string };
+    const commit = JSON.parse(await this.get(`repos/{owner}/{repo}/commits/${encodeURIComponent(base)}`, "{sha, html_url}")) as { sha: string; html_url: string };
     const items = await this.testingChecks(await this.checkItems(commit.sha), commit.sha, deployWorkflow);
     return { head: commit.sha, checks: rollup(items), failed: failedNames(items), url: commit.html_url };
   }
@@ -455,8 +602,8 @@ export class GithubCodeHost extends Gh implements CodeHost {
 
   /** A commit's check runs and statuses, in the rollup's terms. */
   private async checkItems(sha: string): Promise<Array<RollupItem & { id?: number; url?: string }>> {
-    const runs = JSON.parse(await this.gh(["api", `repos/{owner}/{repo}/commits/${sha}/check-runs?per_page=100`, "--jq", "[.check_runs[] | {id, name, status, conclusion, details_url}]"])) as Array<{ id: number; name: string; status: string; conclusion: string | null; details_url?: string | null }>;
-    const statuses = JSON.parse(await this.gh(["api", `repos/{owner}/{repo}/commits/${sha}/status`, "--jq", "[.statuses[] | {context, state}]"])) as Array<{ context: string; state: string }>;
+    const runs = JSON.parse(await this.get(`repos/{owner}/{repo}/commits/${sha}/check-runs?per_page=100`, "[.check_runs[] | {id, name, status, conclusion, details_url}]")) as Array<{ id: number; name: string; status: string; conclusion: string | null; details_url?: string | null }>;
+    const statuses = JSON.parse(await this.get(`repos/{owner}/{repo}/commits/${sha}/status`, "[.statuses[] | {context, state}]")) as Array<{ context: string; state: string }>;
     return [...runs.map((r) => ({ id: r.id, name: r.name, status: upper(r.status)!, conclusion: upper(r.conclusion), ...(r.details_url ? { url: r.details_url } : {}) })), ...statuses.map((s) => ({ context: s.context, state: upper(s.state)! }))];
   }
 
@@ -468,10 +615,10 @@ export class GithubCodeHost extends Gh implements CodeHost {
 
   /** The base branch's commits around `since` that carry the commit status `context`, one deploy each: the commits first, then each one's statuses. */
   async deployStatuses(context: string, base: string, since: number): Promise<DeployRun[]> {
-    const commits = JSON.parse(await this.gh(["api", `repos/{owner}/{repo}/commits?sha=${encodeURIComponent(base)}&since=${new Date(since - DEPLOY_COMMIT_MARGIN_MS).toISOString()}&per_page=30`, "--jq", "[.[] | {sha, html_url}]"])) as Array<{ sha: string; html_url: string }>;
+    const commits = JSON.parse(await this.get(`repos/{owner}/{repo}/commits?sha=${encodeURIComponent(base)}&since=${new Date(since - DEPLOY_COMMIT_MARGIN_MS).toISOString()}&per_page=30`, "[.[] | {sha, html_url}]")) as Array<{ sha: string; html_url: string }>;
     const runs: DeployRun[] = [];
     for (const commit of commits) {
-      const statuses = await this.gh(["api", `repos/{owner}/{repo}/commits/${commit.sha}/statuses?per_page=100`, "--jq", "[.[] | {id, state, context, target_url, created_at}]"]);
+      const statuses = await this.get(`repos/{owner}/{repo}/commits/${commit.sha}/statuses?per_page=100`, "[.[] | {id, state, context, target_url, created_at}]");
       const run = parseStatusDeploys(commit, statuses, context);
       if (run && run.startedAt >= since) runs.push(run);
     }
@@ -486,7 +633,7 @@ export class GithubCodeHost extends Gh implements CodeHost {
 
   /** Starts a workflow run again: all of its jobs, or only those that failed. */
   async rerunWorkflow(runId: number, failedOnly = false): Promise<void> {
-    await this.gh(["run", "rerun", String(runId), ...(failedOnly ? ["--failed"] : [])]);
+    await this.wrote(["run", "rerun", String(runId), ...(failedOnly ? ["--failed"] : [])]);
   }
 
   /** Asks for each failing check run at the pull request's head again; a commit status cannot be asked for. */
@@ -494,12 +641,18 @@ export class GithubCodeHost extends Gh implements CodeHost {
     const { headRefOid } = JSON.parse(await this.gh(["pr", "view", String(pr), "--json", "headRefOid"])) as { headRefOid: string };
     const failed = (await this.checkItems(headRefOid)).filter((i) => isRed(i) && i.id != null);
     if (!failed.length) throw new Error(`pull request #${pr} has no failing check run to run again`);
-    for (const i of failed) await this.gh(["api", "--method", "POST", `repos/{owner}/{repo}/check-runs/${i.id}/rerequest`]);
+    for (const i of failed) await this.wrote(["api", "--method", "POST", `repos/{owner}/{repo}/check-runs/${i.id}/rerequest`]);
   }
 
   async behind(pr: number, head: string): Promise<boolean> {
-    const { baseRefName } = JSON.parse(await this.gh(["pr", "view", String(pr), "--json", "baseRefName"])) as { baseRefName: string };
-    const by = await this.gh(["api", `repos/{owner}/{repo}/compare/${encodeURIComponent(baseRefName)}...${head}`, "--jq", ".behind_by"]);
+    const now = this.now();
+    let base = this.bases.get(pr);
+    if (!base || now - base.at >= EXPECTED_MS) {
+      const { baseRefName } = JSON.parse(await this.gh(["pr", "view", String(pr), "--json", "baseRefName"])) as { baseRefName: string };
+      base = { at: now, name: baseRefName };
+      this.bases.set(pr, base);
+    }
+    const by = await this.get(`repos/{owner}/{repo}/compare/${encodeURIComponent(base.name)}...${head}`, ".behind_by");
     return Number(by.trim()) > 0;
   }
 
@@ -531,7 +684,7 @@ export class GithubCodeHost extends Gh implements CodeHost {
     const r = await this.run(["api", `repos/{owner}/{repo}/branches/${encodeURIComponent(baseBranch)}/protection/required_status_checks`], this.repo);
     if (r.code !== 0) {
       if (/not found|404/i.test(r.stderr)) return false;
-      throw new Error(`gh api: ${r.stderr.trim().slice(0, 300)}`);
+      throw failed("gh api", r.stderr);
     }
     const required = JSON.parse(r.stdout) as { contexts?: string[]; checks?: unknown[] };
     return !!required.contexts?.length || !!required.checks?.length;
@@ -541,7 +694,7 @@ export class GithubCodeHost extends Gh implements CodeHost {
     const r = await this.run(["api", "repos/{owner}/{repo}/contents/.github/workflows", "--jq", '[.[] | select(.type == "file") | .path]'], this.repo);
     if (r.code !== 0) {
       if (/not found|404/i.test(r.stderr)) return false;
-      throw new Error(`gh api: ${r.stderr.trim().slice(0, 300)}`);
+      throw failed("gh api", r.stderr);
     }
     for (const path of (JSON.parse(r.stdout) as string[]).filter((p) => /\.ya?ml$/.test(p))) {
       if (onPullRequests(await this.gh(["api", `repos/{owner}/{repo}/contents/${path}`, "-H", "Accept: application/vnd.github.raw"]))) return true;

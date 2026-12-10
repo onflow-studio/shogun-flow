@@ -265,6 +265,9 @@ export function makeApi(d: ApiDeps): Hono {
     const name = c.req.param("project");
     const p = d.projects().find((x) => x.project === name);
     if (!p) throw new NotFound(`no project ${name}`);
+    // The owner is on the project's page: it is read at its usual pace. When they act on it, its pull requests are read as they are now.
+    p.tracker.active?.();
+    if (c.req.method !== "GET") p.codeHost.active?.();
     return p;
   };
   /** A run or a card of another project is as good as missing. */
@@ -946,6 +949,9 @@ export function makeApi(d: ApiDeps): Hono {
     const p = run && d.projects().find((x) => x.project === run.project);
     // The account the session runs on, as its forwarder says: empty for the owner's own login, missing from an older forwarder.
     const account = c.req.header("x-shogun-account");
+    // An agent at work is activity: what it reports (but a tool about to run, or its status line) is checked against the pull request as it is now.
+    p?.tracker.active?.();
+    if (!["PreToolUse", "Status"].includes(c.req.param("event"))) p?.codeHost.active?.();
     if (p) await p.runs.onHook(run.id, c.req.param("event"), payload, c.req.header("x-shogun-signal"), false, account === undefined ? undefined : account || null);
     return c.json({ ok: true });
   });

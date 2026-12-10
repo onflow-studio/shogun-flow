@@ -7,6 +7,7 @@
 // writes the plan it gives back into the description. Pull requests stay with the code host.
 import type { Check } from "../checks.ts";
 import type { Issue, Tracker } from "../core/types.ts";
+import { expected } from "../log.ts";
 import { commentsText } from "./comments.ts";
 
 export const LINEAR_API_KEY_ENV = "LINEAR_API_KEY";
@@ -123,6 +124,9 @@ export class LinearTracker implements Tracker {
       headers: { "content-type": "application/json", authorization: key },
       body: JSON.stringify({ query, variables }),
       signal: AbortSignal.timeout(30_000),
+    }).catch((e: unknown) => {
+      // Linear out of reach (`fetch failed`, a timeout) is to be expected: one line in the log, no stack.
+      throw e instanceof Error ? expected(e) : e;
     });
     const body = (await r.json().catch(() => null)) as { data?: T; errors?: Array<{ message: string }> } | null;
     if (body?.errors?.length) throw new Error(`linear: ${body.errors.map((e) => e.message).join("; ").slice(0, 300)}`);

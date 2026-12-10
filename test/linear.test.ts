@@ -670,3 +670,13 @@ describe("issue identifiers", () => {
     expect(["WID-12", "WID-3", "10", "2"].sort(issueOrder)).toEqual(["2", "WID-3", "10", "WID-12"]);
   });
 });
+
+describe("Linear out of reach", () => {
+  it("fails with fetch's own error, marked as one to expect: a line in the log, no stack", async () => {
+    const { isExpected, isQuiet } = await import("../src/log.ts");
+    const t = new LinearTracker(KEY, () => OPTIONS, async () => Promise.reject(new TypeError("fetch failed")), ENDPOINT);
+    const e = await t.ready().catch((x: Error) => x);
+    expect(e).toBeInstanceOf(TypeError);
+    expect([(e as Error).message, isExpected(e), isQuiet(e)]).toEqual(["fetch failed", true, false]);
+  });
+});

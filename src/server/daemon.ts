@@ -13,6 +13,7 @@ import { machineGauge } from "../adapters/machine.ts";
 import { Phone, phoneConfig } from "../adapters/ntfy.ts";
 import { Tmux } from "../adapters/tmux.ts";
 import { makeCodeHost, makeTracker } from "../adapters/trackers.ts";
+import { githubGate } from "../adapters/gh-backoff.ts";
 import { endProcess, listProcesses } from "../adapters/processes.ts";
 import { WorktreeWorkspace } from "../adapters/worktree.ts";
 import { baseAttribution } from "../adapters/attribution.ts";
@@ -40,7 +41,7 @@ import { aliveDaemon, balanceOf, homePaths, loadHome, saveHome } from "../home.t
 import { freeHue, slugHash } from "../hues.ts";
 import { envFileLaunch, envFilePath } from "../envfile.ts";
 import { projectGrants } from "../grants.ts";
-import { dispatchLine, eventLine, FileLog, type Log } from "../log.ts";
+import { dispatchLine, eventLine, FileLog, isQuiet, type Log } from "../log.ts";
 import { BUILT_IN_ROLES, GUARD_BIN, HOOK_BIN, HR_BIN, HR_PROMPT, ISSUE_BIN, packageVersion, PM_PROMPT, repoPaths, SECRET_BIN, STATUS_BIN } from "../paths.ts";
 import { fileToolChecks, probeSession, SandboxProbe } from "../probe.ts";
 import { SECRET_NAMES } from "../secretfiles.ts";
@@ -533,6 +534,8 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
       for (const p of projects) {
         p.dispatchedAt = now;
         try {
+          // A project with a run on it is read at its usual pace; a quiet one less often.
+          if (db.liveRuns(p.project).length) p.tracker.active?.();
           const ready = await p.tracker.ready();
           const toPlan = rolesAt(p.roles(), "plan", rolesOff(p.config, p.roles())).length ? await p.tracker.toPlan() : [];
           // A start still preparing on an issue holds that issue as a live run does; the other starts hold only a place.
@@ -634,7 +637,14 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
   await reload();
   const file = serviceFile(serviceEnv());
   noteStart(db, [...served.values()].map((p) => p.project), { version: packageVersion(), service: !!file && existsSync(file) });
+  // GitHub's calls paused on a rate limit or an outage, and going on again: once each, for every project.
+  githubGate.onChange = (type, line) => {
+    const first = ordered()[0];
+    if (first) db.addEvent(first.project, null, "daemon", type, line);
+    else log.line(line);
+  };
   const monitorFailed = (project: string, e: unknown) => {
+    if (isQuiet(e)) return;
     db.addEvent(project, null, "monitor", "monitor.error", (e as Error).message);
     log.error(`monitor: ${project}`, e);
   };

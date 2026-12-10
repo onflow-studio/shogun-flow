@@ -17,9 +17,25 @@ export interface Log {
 /** A log that keeps nothing: tests, and a daemon with no home to write to. */
 export const noLog: Log = { line: () => {}, error: () => {} };
 
-/** An error's message, and its stack frames (without the message line) when it has one. */
+/**
+ * Marks an error as one to expect (a host out of reach, a rate limit): the log keeps one line of it,
+ * no stack, and not the same line again within `SAME_ERROR_MS`. `quiet`: what it says was said once
+ * already (a pause that began), so the log keeps nothing of it.
+ */
+export function expected<E extends Error>(e: E, quiet = false): E {
+  return Object.assign(e, { expected: true, ...(quiet ? { quiet: true } : {}) });
+}
+
+export const isExpected = (e: unknown): boolean => e instanceof Error && (e as { expected?: unknown }).expected === true;
+export const isQuiet = (e: unknown): boolean => e instanceof Error && (e as { quiet?: unknown }).quiet === true;
+
+/** How long the same expected error from the same place is not written again. */
+export const SAME_ERROR_MS = 3_600_000;
+
+/** An error's message, and its stack frames (without the message line) when it has one; the message alone for an expected one. */
 export function errorText(e: unknown): string {
   if (!(e instanceof Error)) return String(e);
+  if (isExpected(e)) return e.message;
   const stack = (e.stack ?? "").split("\n").slice(1).map((l) => l.trim()).filter(Boolean);
   return [e.message, ...stack].join("\n");
 }
@@ -45,8 +61,21 @@ export class FileLog implements Log {
     }
   }
 
+  /** The last expected error written from each place, and when. */
+  private said = new Map<string, { text: string; at: number }>();
+
   error(where: string, e: unknown): void {
-    this.line(`error: ${where}: ${errorText(e)}`);
+    if (isQuiet(e)) return;
+    const text = errorText(e);
+    if (isExpected(e)) {
+      const at = this.now().getTime();
+      const last = this.said.get(where);
+      if (last && last.text === text && at - last.at < SAME_ERROR_MS) return;
+      this.said.set(where, { text, at });
+    } else {
+      this.said.delete(where);
+    }
+    this.line(`error: ${where}: ${text}`);
   }
 }
 
