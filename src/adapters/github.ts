@@ -46,6 +46,12 @@ export function rollup(items: RollupItem[]): Checks {
   return "green";
 }
 
+/** The names of the checks that finished, whatever their verdict, each once. */
+export function doneNames(items: RollupItem[]): string[] {
+  const done = (i: RollupItem) => (i.status !== undefined ? i.status === "COMPLETED" : i.state !== "PENDING" && i.state !== "EXPECTED");
+  return [...new Set(items.filter(done).map((i) => i.name ?? i.context ?? "").filter(Boolean))];
+}
+
 /** The names of the checks that fail, each once. */
 export function failedNames(items: RollupItem[]): string[] {
   return [...new Set(items.filter(isRed).map((i) => i.name ?? i.context ?? "").filter(Boolean))];
@@ -567,7 +573,7 @@ export class GithubCodeHost extends Gh implements CodeHost {
   async baseChecks(base: string, deployWorkflow: string | null = null): Promise<BaseChecks> {
     const commit = JSON.parse(await this.get(`repos/{owner}/{repo}/commits/${encodeURIComponent(base)}`, "{sha, html_url}")) as { sha: string; html_url: string };
     const items = await this.testingChecks(await this.checkItems(commit.sha), commit.sha, deployWorkflow);
-    return { head: commit.sha, checks: rollup(items), failed: failedNames(items), url: commit.html_url };
+    return { head: commit.sha, checks: rollup(items), failed: failedNames(items), done: doneNames(items), url: commit.html_url };
   }
 
   /**
