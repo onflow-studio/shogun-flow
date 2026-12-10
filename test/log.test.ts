@@ -98,6 +98,9 @@ describe("the daemon's log", () => {
     expect(line).toBe("dispatch: shogun-flow nothing ready · acme #204 waits for #331 · widgets #9 the cap of 1 is reached · 1 of 1 working");
     expect(dispatchLine([{ project: "p", plan: plan({ start: [issue("7"), issue("8")], planning: ["8"] }), live: 1, cap: 3 }])).toBe("dispatch: p starts #7, #8 (plan) · 1 of 3 working");
     expect(dispatchLine([{ project: "p", plan: plan({ mode: "dry", start: [issue("7")] }), live: 0, cap: 3 }])).toBe("dispatch: p off, would start #7");
+    // Runs waiting for the owner hold no place, and the line says so instead of counting them as working.
+    expect(dispatchLine([{ project: "p", plan: plan({ start: [issue("7")] }), live: 2, waiting: 4, cap: 6 }])).toBe("dispatch: p starts #7 · 2 of 6 working, 4 waiting for you");
+    expect(dispatchLine([{ project: "p", plan: plan(), live: 0, waiting: 6, cap: 6 }])).toBe("dispatch: p 0 of 6 working, 6 waiting for you");
     expect(dispatchLine([{ project: "p", plan: plan({ mode: "dry" }), live: 0, cap: 3 }])).toBe("dispatch: p off");
     expect(dispatchLine([{ project: "p", plan: plan(), live: 0, cap: 3, error: "gh: not logged in" }])).toBe("dispatch: p could not read its issues: gh: not logged in");
     expect(dispatchLine([])).toBe("dispatch: no project served");

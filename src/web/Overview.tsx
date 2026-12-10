@@ -8,6 +8,7 @@ import { loadBar, STAGE_ORB } from "./hues.ts";
 import { railNames } from "./rail.ts";
 import { STAGES } from "./route.ts";
 import { Empty, Fold, Orb, ProjectName, Section } from "./ui.tsx";
+import { placesWords } from "../core/dispatcher.ts";
 import { digestLabel } from "../digest.ts";
 import { inboxView, type InboxItem } from "../inbox.ts";
 import { hasTeams, teamsOf } from "../teams.ts";
@@ -44,12 +45,13 @@ function Gauge({ label, value, hint, means, warn, ratio }: { label: string; valu
 }
 
 /** The machine, pinned to the bottom of the overview's view across its width: agents out of the cap, load per core, free memory. */
-export function MachineBar({ data }: { data: Pick<Data, "live" | "maxAgents" | "machine"> }) {
+export function MachineBar({ data }: { data: Pick<Data, "live" | "waiting" | "maxAgents" | "machine"> }) {
   const { machine } = data;
-  const capFull = data.live >= data.maxAgents;
+  const working = data.live - (data.waiting ?? 0);
+  const capFull = working >= data.maxAgents;
   return (
     <div className="sticky bottom-0 z-20 mt-auto flex items-stretch divide-x divide-border border-t border-border bg-surface" aria-label="machine" role="region" data-machine>
-      <Gauge label="agents" means="runs at work now, over every project, out of the machine's cap" value={`${data.live} of ${data.maxAgents} working`} hint={capFull ? "the cap is reached" : "the cap over every project"} warn={capFull} ratio={data.maxAgents ? data.live / data.maxAgents : 0} />
+      <Gauge label="agents" means="runs at work now, over every project, out of the machine's cap" value={placesWords(working, data.maxAgents, data.waiting)} hint={capFull ? "the cap is reached" : "the cap over every project"} warn={capFull} ratio={data.maxAgents ? working / data.maxAgents : 0} />
       {machine && (
         <>
           <Gauge label="load" means="the 1-minute load average per core" value={`${Number(machine.loadPerCore.toFixed(2))} per core`} hint={`starts hold above ${machine.limits.maxLoadPerCore}`} warn={machine.loadPerCore > machine.limits.maxLoadPerCore} ratio={machine.loadPerCore / machine.limits.maxLoadPerCore} />

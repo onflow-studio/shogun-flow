@@ -103,6 +103,8 @@ export interface BriefCard {
 /** The machine: agents at work against its cap, today's tokens, the daemon's problems. */
 export interface BriefMachine {
   live: number;
+  /** How many of them wait for the owner: they hold no place under the cap. */
+  waiting?: number;
   cap: number;
   /** Today's tokens: read and written fresh, and through the cache. */
   tokens: { fresh: number; cached: number };
@@ -217,7 +219,7 @@ export function jarvisBrief(input: BriefInput): string {
   const at = new Date(now);
   const header = [`It is ${at.toLocaleString("en-GB", { weekday: "long", hour: "2-digit", minute: "2-digit" })} on the owner's machine.`, `The board says: ${input.sentence.text}.`];
   const tokens = m.tokens.fresh + m.tokens.cached;
-  header.push(`The machine: ${m.live} of ${m.cap} agents at work. Tokens today: ${tokens ? `${amount(m.tokens.fresh)} read and written, ${amount(m.tokens.cached)} through the cache` : "none yet"}.`);
+  header.push(`The machine: ${m.live - (m.waiting ?? 0)} of ${m.cap} agents at work${m.waiting ? `, ${m.waiting} waiting for the owner` : ""}. Tokens today: ${tokens ? `${amount(m.tokens.fresh)} read and written, ${amount(m.tokens.cached)} through the cache` : "none yet"}.`);
   if (input.limit) header.push(`Paused on the agents' usage limit: ${input.limit}.`);
   for (const p of m.problems) header.push(`The daemon cannot serve ${p.repo}: ${oneLine(p.error)}.`);
   const sections = [header.join("\n")];

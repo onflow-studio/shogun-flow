@@ -300,7 +300,7 @@ export function App() {
   // A project's own page names its project before the page.
   if (!across && !missing && !adding && many) crumbs.unshift({ label: state.project.slice(state.project.indexOf("/") + 1), href: boardHref("now", state.project) });
   // Setup carries the open project's dispatch: the auto-merge label when on, the places at work, and the off / live switch.
-  const dispatch = view === "settings" && state.started && !missing ? <HeaderDispatch live={live} working={state.runs.length} cap={state.settings.maxAgents} autoMerge={state.settings.autoMerge} confirm={confirmLive} wouldStart={wouldStart} prompts={state.settings.permissions} onLive={() => setMode("live")} onOff={() => setMode("dry")} onAsk={() => (state.settings.permissions ? setConfirmLive(!confirmLive) : (location.hash = link("/settings")))} onNotYet={() => setConfirmLive(false)} /> : null;
+  const dispatch = view === "settings" && state.started && !missing ? <HeaderDispatch live={live} working={state.runs.length - (state.waiting ?? 0)} cap={state.settings.maxAgents} autoMerge={state.settings.autoMerge} confirm={confirmLive} wouldStart={wouldStart} prompts={state.settings.permissions} onLive={() => setMode("live")} onOff={() => setMode("dry")} onAsk={() => (state.settings.permissions ? setConfirmLive(!confirmLive) : (location.hash = link("/settings")))} onNotYet={() => setConfirmLive(false)} /> : null;
   // Setup's corner: the project's Settings and Team, and the machine, a click apart.
   const setupLinks = view === "settings" || view === "team" || view === "machine" ? (
     <nav className="setup-links" aria-label="setup">

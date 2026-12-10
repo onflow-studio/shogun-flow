@@ -31,6 +31,8 @@ export interface DispatchInput {
   toPlan?: Issue[];
   /** Issues that already have a live run. */
   live: string[];
+  /** Those of `live` whose runs all wait for the owner (`placesOf`): the issue starts no other run, and holds no place. */
+  waiting?: string[];
   /** An issue carrying one of these labels (whatever its case) never starts: it waits, and says why. */
   skipLabels?: string[];
   /** Starts still preparing their workspace elsewhere: each holds a place. */
@@ -220,7 +222,9 @@ export function skipLabel(issue: Issue, skip: string[] = []): string | null {
 /** Decides which ready issues, and issues to plan, take the free places under the cap. Pure: it starts nothing. */
 export function planDispatch(input: DispatchInput): DispatchPlan {
   const live = new Set(input.live);
-  let free = Math.max(0, input.cap - live.size - (input.starting ?? 0));
+  const waiting = new Set((input.waiting ?? []).filter((id) => live.has(id)));
+  // Runs the owner answered may be back at work over the cap: nothing new starts until places are free again.
+  let free = Math.max(0, input.cap - (live.size - waiting.size) - (input.starting ?? 0));
   const held = input.machine ? heldReason(input.machine, input.limits) : null;
   const ready = new Set(input.ready.map((i) => i.id));
   const toPlan = (input.toPlan ?? []).filter((i) => !ready.has(i.id));
@@ -262,7 +266,7 @@ export function emptyPlan(mode: Mode): DispatchPlan {
 
 export interface ProjectPlan {
   project: string;
-  /** Places the project holds now: its live runs and its starts still preparing. */
+  /** Places the project holds now: its live runs, but those waiting for the owner, and its starts still preparing. */
   live: number;
   /** Its own plan, under its own cap. */
   plan: DispatchPlan;
@@ -283,6 +287,25 @@ export interface ProjectPlan {
  */
 export function unservedPlaces(live: Run[], served: Set<string>): number {
   return new Set(live.filter((r) => !served.has(r.project)).map((r) => `${r.project}#${r.issue}`)).size;
+}
+
+/**
+ * The issues that hold a place under a cap, and those that hold none: one place per issue with a
+ * live run, but an issue whose live runs all wait for the owner (`Db.waitingRuns`). A run the owner
+ * answers is at work again and its issue holds its place again, over the cap when others started
+ * meanwhile: the answer is never held, new starts are until the count is back under the cap.
+ */
+export function placesOf(live: Run[], waiting: Run[]): { held: string[]; waiting: string[] } {
+  const idle = new Set(waiting.map((r) => r.id));
+  const key = (r: Run) => `${r.project}#${r.issue}`;
+  const held = new Set(live.filter((r) => !idle.has(r.id)).map(key));
+  const issues = (of: (r: Run) => boolean) => [...new Map(live.filter(of).map((r) => [key(r), r.issue])).values()];
+  return { held: issues((r) => held.has(key(r))), waiting: issues((r) => !held.has(key(r))) };
+}
+
+/** The places taken out of a cap, in words: `2 of 6 working, 4 waiting for you`. Those waiting for the owner hold none. */
+export function placesWords(working: number, cap: number, waiting = 0): string {
+  return `${working} of ${cap} working${waiting ? `, ${waiting} waiting for you` : ""}`;
 }
 
 export function shareCap(cap: number, projects: ProjectPlan[]): Map<string, DispatchPlan> {

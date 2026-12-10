@@ -4,7 +4,7 @@
 // lands there too. Never a secret: no token, topic or environment value is ever passed in.
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname } from "node:path";
-import type { DispatchPlan } from "./core/dispatcher.ts";
+import { placesWords, type DispatchPlan } from "./core/dispatcher.ts";
 import { issueRef } from "./core/outcome.ts";
 
 export interface Log {
@@ -84,6 +84,8 @@ export interface DispatchSeen {
   /** Places the project holds, and its own cap. */
   live: number;
   cap: number;
+  /** Its issues whose runs wait for the owner: they hold no place. */
+  waiting?: number;
   /** Why the tracker could not be asked, when it could not. */
   error?: string | null;
 }
@@ -101,7 +103,7 @@ export function dispatchLine(seen: DispatchSeen[]): string {
     if (p.plan.mode !== "live") bits.push(p.plan.start.length ? `off, would start ${p.plan.start.map((i) => issueRef(i.id)).join(", ")}` : "off");
     else if (p.plan.start.length) bits.push(`starts ${p.plan.start.map((i) => `${issueRef(i.id)}${p.plan.planning.includes(i.id) ? " (plan)" : ""}`).join(", ")}`);
     for (const w of p.plan.waiting) bits.push(`${issueRef(w.issue.id)} ${w.reason}`);
-    if (p.live) bits.push(`${p.live} of ${p.cap} working`);
+    if (p.live || p.waiting) bits.push(placesWords(p.live, p.cap, p.waiting));
     if (!bits.length) bits.push("nothing ready");
     return `${p.project} ${bits.join(" · ")}`;
   });

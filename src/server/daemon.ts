@@ -22,7 +22,7 @@ import { SleepWatch } from "../core/clock.ts";
 import { deploySource, ensureDataDir, loadConfig, rolesOff } from "../config.ts";
 import { Db } from "../core/db.ts";
 import { HrChat, PmChat } from "../core/hr.ts";
-import { emptyPlan, heldReason, partsOn, planDispatch, shareCap, unservedPlaces, type Mode, type ProjectPlan, stuckOn } from "../core/dispatcher.ts";
+import { emptyPlan, heldReason, partsOn, placesOf, planDispatch, shareCap, unservedPlaces, type Mode, type ProjectPlan, stuckOn } from "../core/dispatcher.ts";
 import { type Account, type AccountState, accountViews, anyOpen, atCap, dispatchPool, headroomOf, nextReset, readSamples, readUsage, reported, samplesKey, used5Of, used7Of, usageChanged, usageKey, withSample } from "../core/accounts.ts";
 import { bedrockSpend } from "../core/bedrock.ts";
 import { SAMPLE_MS, sampleOf } from "../core/metrics.ts";
@@ -266,9 +266,14 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
       windowsReading.delete(a.name);
     }
   };
-  /** Places a project holds: one per issue with a live run, and one per start still preparing. */
-  const holds = (p: Served) => new Set(db.liveRuns(p.project).map((r) => r.issue)).size + p.runs.startsInProgress();
-  const unserved = () => unservedPlaces(db.liveRuns(), new Set([...served.values()].map((p) => p.project)));
+  /** A project's issues with a live run: those that hold a place, and those whose runs all wait for the owner, which hold none. */
+  const places = (p: Served) => placesOf(db.liveRuns(p.project), db.waitingRuns(p.project));
+  /** Places a project holds: one per issue with a live run at work, and one per start still preparing. */
+  const holds = (p: Served) => places(p).held.length + p.runs.startsInProgress();
+  const unserved = () => {
+    const waiting = new Set(db.waitingRuns().map((r) => r.id));
+    return unservedPlaces(db.liveRuns().filter((r) => !waiting.has(r.id)), new Set([...served.values()].map((p) => p.project)));
+  };
   const holdsAll = () => [...served.values()].reduce((n, p) => n + holds(p), 0) + unserved();
   let dispatching = false;
   /** The latest dispatch pass: one the watchdog gave up on never clears the guard of the pass after it. */
@@ -540,7 +545,7 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
           const starting = Math.max(0, p.runs.startsInProgress() - claimed.length);
           const unblock = p.runs.unblock();
           const lanes = p.config.dispatch.lanes.length ? { lanes: p.config.dispatch.lanes, held: await p.runs.laneHolds() } : undefined;
-          const plan = planDispatch({ mode: mode(p.project), cap: p.config.dispatch.maxAgents, ready, toPlan, live: [...new Set([...db.liveRuns(p.project).map((r) => r.issue), ...claimed])], skipLabels: p.config.tracker.skipLabels, starting, machine, limits: limits(p), unblock, limit: dispatchHold(p, now), lanes });
+          const plan = planDispatch({ mode: mode(p.project), cap: p.config.dispatch.maxAgents, ready, toPlan, live: [...new Set([...db.liveRuns(p.project).map((r) => r.issue), ...claimed])], waiting: places(p).waiting.filter((id) => !claimed.includes(id)), skipLabels: p.config.tracker.skipLabels, starting, machine, limits: limits(p), unblock, limit: dispatchHold(p, now), lanes });
           // The pull: while the queue is short, the top of the next list joins it, one issue a pass, live only.
           if (mode(p.project) === "live" && pullOn(p.project)) await pull(p, ready, toPlan).catch((e) => db.addEvent(p.project, null, "dispatcher", "pull.error", (e as Error).message));
           // What moves on its own, as the pipeline counts it: queued, with a run, or with a pull request waiting for the owner.
@@ -557,7 +562,7 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
       // What projects not served hold leaves fewer places for the rest.
       const shared = shareCap(home().maxAgents, [...own, { project: "", live: unserved(), plan: emptyPlan("dry") }]);
       // One line for the pass, when it starts something or finds a different reason not to than the last one.
-      const seen = projects.flatMap((p) => (shared.get(p.project) ? [{ project: p.project, plan: shared.get(p.project)!, live: holds(p), cap: p.config.dispatch.maxAgents, error: errors.get(p.project) ?? null }] : []));
+      const seen = projects.flatMap((p) => (shared.get(p.project) ? [{ project: p.project, plan: shared.get(p.project)!, live: holds(p), waiting: places(p).waiting.length, cap: p.config.dispatch.maxAgents, error: errors.get(p.project) ?? null }] : []));
       const line = dispatchLine(seen);
       if (line !== lastDispatch || seen.some((s) => s.plan.mode === "live" && s.plan.start.length)) log.line(line);
       lastDispatch = line;

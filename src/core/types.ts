@@ -605,6 +605,9 @@ export interface TokenStats extends Usage {
  */
 export type CardKind = "ask" | "permission" | "screen" | "idle" | "blocked" | "report" | "plan" | "failed" | "proposal" | "suggestion" | "stuck" | "task";
 
+/** The cards a run stands still on until the owner answers: with one open, a run not at work holds no place under a cap (`Db.waitingRuns`). */
+export const OWNER_WAITS: CardKind[] = ["ask", "permission", "screen", "idle", "blocked", "plan", "stuck"];
+
 /**
  * What triage made of a card: `handled` (answered on the owner's behalf), `question` (rewritten as
  * one plain question), `note` (closed, a line on the board), `waits` (closed, the issue parked on the

@@ -36,6 +36,7 @@ interface ProjectsAnswer {
   build: string | null;
   maxAgents: number;
   live: number;
+  waiting?: number;
   projects: Array<{ project: string; mode: "dry" | "live"; runs: number; cards: number }>;
   problems: Array<{ repo: string; error: string }>;
 }
@@ -68,7 +69,7 @@ export const machineStatus: JarvisTool = {
     const dispatch = m.loops.find((l) => /dispatch/.test(l.name));
     if (dispatch?.lastTick) out.push(`It last looked at the trackers ${ago(dispatch.lastTick, now)}.`);
     if (p) {
-      out.push(`It serves ${p.projects.length} ${p.projects.length === 1 ? "project" : "projects"}, ${p.projects.filter((x) => x.mode === "live").length} live; ${p.live} ${p.live === 1 ? "agent" : "agents"} at work under the machine's cap of ${m.home.maxAgents}.`);
+      out.push(`It serves ${p.projects.length} ${p.projects.length === 1 ? "project" : "projects"}, ${p.projects.filter((x) => x.mode === "live").length} live; ${p.live - (p.waiting ?? 0)} ${p.live - (p.waiting ?? 0) === 1 ? "agent" : "agents"} at work under the machine's cap of ${m.home.maxAgents}${p.waiting ? `, ${p.waiting} waiting for you` : ""}.`);
       if (p.problems.length) out.push(`Failed to load: ${p.problems.map((x) => `${base(x.repo)}, ${x.error}`).join("; ")}.`);
     } else out.push(`The machine's cap is ${m.home.maxAgents} agents at once.`);
     if (m.worktrees.length) out.push(`${m.worktrees.length} ${m.worktrees.length === 1 ? "worktree" : "worktrees"} left behind.`);
