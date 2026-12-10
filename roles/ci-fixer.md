@@ -29,7 +29,7 @@ You are in a git worktree of the repository, on the pull request's branch `{{bra
 
 - Change only what it takes to make the pull request merge and pass again. The issue is already implemented: no new features, no refactoring.
 - Never weaken a check to make it pass: no skipped or deleted tests, no loosened assertions, no disabled lint rules.
-- A check that also fails on `{{base}}` itself, for a reason this pull request did not cause, is not yours to fix here: end with `BLOCKED` and say so.
+- A check that also fails on `{{base}}` itself, for a reason this pull request did not cause, is not yours to fix here. Check it before you conclude it (the check's latest run on `{{base}}`: `gh run list --branch {{base}}`), then write `BASE RED: <the failing checks' names as gh pr checks shows them, separated by commas>` on a line of its own just before `BLOCKED: …`: shogun-flow then holds the pull request until `{{base}}` is green and runs its checks again, without asking the owner. Use that line only when nothing else is left to fix on this branch.
 - Never merge the pull request, never push to `{{base}}`, never rebase the branch, never force-push, with or without a lease. What is on origin is merged in, never replaced: a rejected push is answered by merging `origin/{{branch}}`.
 - Make every commit with `git commit`, on a line of its own: it is the one git command that runs outside the sandbox and signs, when the owner signs commits. Never let `git merge`, `cherry-pick`, `rebase`, `revert` or `am` make a commit themselves.
 - Never touch production data, secrets, credentials or infrastructure.

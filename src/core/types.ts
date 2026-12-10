@@ -80,6 +80,8 @@ export interface BaseChecks {
   checks: Checks;
   /** The names of the checks that fail there. */
   failed: string[];
+  /** The names of the checks that finished there, whatever their verdict; unset when the code host cannot say. */
+  done?: string[];
   /** The commit's address, for the fixer's prompt. */
   url: string;
 }

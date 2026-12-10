@@ -3348,6 +3348,31 @@ describe("the merge line", () => {
     expect(tracker.log.filter((l) => l.startsWith("merge "))).toEqual(["merge 41 squash 5a6b7c8"]);
   });
 
+  it("keeps a branch red once updated on a check the base fails too in the line, with no ci-fixer on it, and merges it once the base is green", async () => {
+    tracker.behindBase.add(41);
+    const reviewer = await reading();
+    await say(reviewer, "REVIEW OK");
+    // The update brought in a base that fails its own test.
+    tracker.base = { head: "deadbeef1234", checks: "red", failed: ["test"], done: ["test"], url: "https://github.com/acme/widgets/commit/deadbeef1234" };
+    tracker.checks = "red";
+    tracker.failed = ["test"];
+    await runs.monitor();
+    await runs.monitor();
+    expect(db.getRun(reviewer.id)).toMatchObject({ status: "checking" });
+    expect(db.runEvents(reviewer.id).find((e) => e.type === "merge.wait")!.summary).toBe("pull request #41 waits to merge: main's checks fail too");
+    expect(db.runEvents(reviewer.id).some((e) => e.type === "merge.red")).toBe(false);
+    expect(db.liveRuns().filter((r) => r.role === "ci-fixer").map((r) => r.issue)).toEqual(["base-deadbee"]);
+    expect(db.openCards()).toEqual([]);
+    // The base is green again without having moved: the failing checks are asked for again, and it merges once they pass.
+    await runs.stop(db.liveRuns().find((r) => r.role === "ci-fixer")!.id);
+    tracker.base = { ...tracker.base, checks: "green", failed: [] };
+    await runs.monitor();
+    expect(tracker.log).toContain("rerun 41");
+    tracker.checks = "green";
+    await runs.monitor();
+    expect(tracker.log.filter((l) => l.startsWith("merge "))).toEqual(["merge 41 squash 5a6b7c8"]);
+  });
+
   it("gives a branch that turns red once updated to the ci-fixer, not the owner, and merges nothing", async () => {
     tracker.behindBase.add(41);
     const reviewer = await reading();
@@ -6303,6 +6328,168 @@ describe("a red base branch", () => {
     const other = await redPush(["test"], OTHER, 42);
     expect(db.getRun(other.id)).toMatchObject({ status: "done", outcome: "fix" });
     expect(fixers()).toMatchObject([{ issue: "8", pr: 42 }]);
+  });
+
+  describe("one problem, not one per pull request", () => {
+    const green = { head: "deadbeef1234", checks: "green" as const, failed: [], done: ["test", "lint"], url: "https://github.com/acme/widgets/commit/deadbeef1234" };
+    const moved = { head: "0123456789ab", checks: "green" as const, failed: [], done: ["test", "lint"], url: "https://github.com/acme/widgets/commit/0123456789ab" };
+    const SAID = "The test fails on main as well, this branch did not touch it.\n\nBASE RED: test\nBLOCKED: test fails on main too, which is not this pull request's to fix";
+    const stuck = () => db.openCards().filter((c) => c.kind === "stuck");
+
+    it("keeps a pull request waiting while the base's new head has not finished the check that failed, and starts no ci-fixer on it", async () => {
+      tracker.base = { ...tracker.base, failed: ["test"], done: ["test", "lint"] };
+      const builder = await redPush(["test"]);
+      const [baseFixer] = fixers();
+      await runs.stop(baseFixer!.id);
+      // Another pull request merged: the base's head moved and its checks only just started.
+      tracker.base = { head: "0123456789ab", checks: "pending", failed: [], done: [], url: "https://github.com/acme/widgets/commit/0123456789ab" };
+      tracker.behindBase.add(41);
+      await runs.monitor();
+      expect(types(builder.id)).not.toContain("base.green");
+      expect(tracker.log.filter((l) => l.startsWith("update") || l.startsWith("rerun"))).toEqual([]);
+      // A second pull request turning red meanwhile waits too, on the base's last finished run.
+      const other = await redPush(["test"], OTHER, 42);
+      expect(other.status).toBe("checking");
+      expect(db.runEvents(other.id).find((e) => e.type === "base.red")!.summary).toBe("pull request #42 waits for main's checks: test failed on main's last finished run, and have not finished at 0123456 yet");
+      expect(fixers()).toEqual([]);
+      // Nobody is fixing the base: one card names the check and both pull requests.
+      expect(stuck()).toHaveLength(1);
+      expect(stuck()[0]!.question).toBe("main is red on test\npull requests #41, #42 wait for main to be green on test. They are updated and checked again on their own once it is; nobody is fixing main from here.");
+      expect(db.openCards()).toHaveLength(1);
+
+      // The check passes at the new head: both are updated with no answer, and the card closes.
+      tracker.base = moved;
+      tracker.behindBase.add(42);
+      await runs.monitor();
+      expect(types(builder.id)).toContain("base.green");
+      expect(types(other.id)).toContain("base.green");
+      expect(tracker.log).toContain("update 41 1f3a9c0");
+      expect(tracker.log).toContain("update 42 1f3a9c0");
+      expect(db.openCards()).toEqual([]);
+      expect(db.setting("acme/widgets:base.card")).toBeNull();
+    });
+
+    it("keeps the hold while the base cannot be read", async () => {
+      const builder = await redPush(["test"]);
+      tracker.baseChecks = async () => {
+        throw new Error("gh: API rate limit exceeded");
+      };
+      await runs.monitor();
+      expect(types(builder.id)).not.toContain("base.green");
+      expect(tracker.log.filter((l) => l.startsWith("update") || l.startsWith("rerun"))).toEqual([]);
+      expect(status(builder.id)).toBe("checking");
+    });
+
+    it("does not send a ci-fixer back, nor count an attempt, when what still fails is the base's", async () => {
+      tracker.base = { ...tracker.base, failed: ["test"] };
+      const builder = await redPush(["build", "test"]);
+      expect(db.getRun(builder.id)).toMatchObject({ status: "done", outcome: "fix" });
+      const [fixer] = fixers();
+      expect(fixer).toMatchObject({ issue: "7", pr: 41 });
+      // It fixed the build; the test that fails on the base is left.
+      tracker.failed = ["test"];
+      await runs.onHook(fixer!.id, "Stop", { last_assistant_message: "Fixed the build.\n\nREADY PR 41" });
+      await runs.monitor();
+      await runs.monitor();
+      expect(status(fixer!.id)).toBe("checking");
+      expect(types(fixer!.id)).toContain("base.red");
+      expect(types(fixer!.id)).not.toContain("nudge");
+      expect(sessions.sent.filter((t) => t.includes("Checks are failing"))).toEqual([]);
+      expect(db.openCards()).toEqual([]);
+      // The base got its own fixer, once.
+      expect(fixers().filter((r) => r.issue === "base-deadbee")).toHaveLength(1);
+    });
+
+    it("takes a ci-fixer's BASE RED line as the base's problem: no card per pull request, one for the project, and the pull requests go on once the base is green", async () => {
+      tracker.base = green;
+      await redPush(["test"]);
+      const [first] = fixers();
+      await runs.onHook(first!.id, "Stop", { last_assistant_message: SAID });
+      expect(db.getRun(first!.id)).toMatchObject({ status: "checking", pr: 41 });
+      expect(db.openCards().filter((c) => c.kind === "blocked")).toEqual([]);
+      expect(db.runEvents(first!.id).find((e) => e.type === "base.red")!.summary).toBe("pull request #41 waits for main's checks: the ci-fixer found test failing on main too");
+      expect(stuck()).toHaveLength(1);
+      expect(stuck()[0]).toMatchObject({ run_id: null, choices: [{ label: "run their checks again" }] });
+      expect(stuck()[0]!.question).toContain("pull request #41 waits for main to be green on test");
+
+      await redPush(["test"], OTHER, 42);
+      const second = fixers().find((r) => r.pr === 42)!;
+      await runs.onHook(second.id, "Stop", { last_assistant_message: SAID });
+      expect(db.openCards()).toHaveLength(1);
+      expect(stuck()[0]!.question).toContain("pull requests #41, #42 wait for main to be green on test");
+
+      // Later passes with the base where it was change nothing: no nudge, no second card.
+      await runs.monitor();
+      await runs.monitor();
+      expect(db.openCards()).toHaveLength(1);
+      expect(types(first!.id)).not.toContain("nudge");
+      expect(tracker.log.filter((l) => l.startsWith("update") || l.startsWith("rerun"))).toEqual([]);
+
+      // The fix lands on the base: both are updated with it, and the card closes on its own.
+      tracker.base = moved;
+      tracker.behindBase.add(41).add(42);
+      await runs.monitor();
+      expect(db.runEvents(first!.id).find((e) => e.type === "base.green")!.summary).toBe("pull request #41 no longer waits for main: main is green again at 0123456; its checks run again");
+      expect(types(second.id)).toContain("base.green");
+      expect(tracker.log).toContain("update 41 1f3a9c0");
+      expect(tracker.log).toContain("update 42 1f3a9c0");
+      expect(db.openCards()).toEqual([]);
+      expect(db.setting("acme/widgets:base.said:41")).toBeNull();
+    });
+
+    it("asks for the held pull requests' checks again when the owner says so on the card", async () => {
+      tracker.base = green;
+      await redPush(["test"]);
+      const [fixer] = fixers();
+      await runs.onHook(fixer!.id, "Stop", { last_assistant_message: SAID });
+      const [card] = stuck();
+      await runs.answer(card!.id, { option: 0 });
+      expect(db.getCard(card!.id)).toMatchObject({ status: "answered", answer: "run their checks again" });
+      expect(db.runEvents(fixer!.id).find((e) => e.type === "base.green")!.summary).toBe("pull request #41 no longer waits for main: the owner asked for its checks again; its checks run again");
+      expect(tracker.log).toContain("rerun 41");
+      expect(db.setting("acme/widgets:base.card")).toBeNull();
+    });
+
+    it("ends a ci-fixer that pushed nothing on a handed-over pull request, and does not count it as that pull request's attempt of the day", async () => {
+      review = false;
+      tracker.base = green;
+      tracker.headAt = Date.now() - 60_000;
+      const builder = await runs.start(ISSUE, "dispatcher");
+      await runs.onHook(builder.id, "Stop", { last_assistant_message: "READY PR 41" });
+      await runs.answer(db.openCards()[0]!.id, {});
+      tracker.checks = "red";
+      tracker.failed = ["test"];
+      await runs.monitor();
+      const [fixer] = fixers();
+      expect(fixer).toMatchObject({ issue: "7", pr: 41 });
+      await runs.onHook(fixer!.id, "Stop", { last_assistant_message: SAID });
+      expect(db.getRun(fixer!.id)).toMatchObject({ status: "done", outcome: "base" });
+      expect(types(builder.id)).toContain("base.red");
+      expect(db.openCards().map((c) => c.kind)).toEqual(["stuck"]);
+      await runs.monitor();
+      expect(fixers()).toEqual([]);
+      expect(db.openCards().map((c) => c.kind)).toEqual(["stuck"]);
+
+      // The base is green at a new head: the pull request is updated, and red of its own after that gets a ci-fixer, not a card.
+      tracker.base = moved;
+      tracker.behindBase.add(41);
+      await runs.monitor();
+      expect(types(builder.id)).toContain("base.green");
+      expect(tracker.log).toContain("update 41 1f3a9c0");
+      await runs.monitor();
+      await runs.monitor();
+      expect(db.openCards().filter((c) => c.kind === "blocked")).toEqual([]);
+      expect(db.prRuns("acme/widgets", 41).filter((r) => r.role === "ci-fixer")).toHaveLength(2);
+    });
+
+    it("opens the ci-fixer's card as written when it names no check of the base", async () => {
+      tracker.base = green;
+      await redPush(["test"]);
+      const [fixer] = fixers();
+      await runs.onHook(fixer!.id, "Stop", { last_assistant_message: "BLOCKED: the failure comes from main, not from this pull request" });
+      expect(db.openCards().map((c) => c.kind)).toEqual(["blocked"]);
+      expect(status(fixer!.id)).toBe("idle");
+    });
   });
 });
 

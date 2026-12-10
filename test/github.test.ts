@@ -238,7 +238,7 @@ describe("GitHub as the code host", () => {
       JSON.stringify([{ context: "ci/deploy", state: "pending" }]),
     ];
     const t = new GithubCodeHost("/tmp/widgets", () => "hold", async (args) => (calls.push(args), { code: 0, stdout: answers.shift()!, stderr: "" }));
-    expect(await t.baseChecks("main")).toEqual({ head: "deadbeef1234", checks: "red", failed: ["test"], url: "https://github.com/acme/widgets/commit/deadbeef1234" });
+    expect(await t.baseChecks("main")).toEqual({ head: "deadbeef1234", checks: "red", failed: ["test"], done: ["test", "lint"], url: "https://github.com/acme/widgets/commit/deadbeef1234" });
     expect(calls[0]).toEqual(["api", "repos/{owner}/{repo}/commits/main", "--jq", "{sha, html_url}"]);
     expect(calls[1]![1]).toBe("repos/{owner}/{repo}/commits/deadbeef1234/check-runs?per_page=100");
     expect(calls[2]![1]).toBe("repos/{owner}/{repo}/commits/deadbeef1234/status");

@@ -10,7 +10,7 @@ import { basename, join, resolve } from "node:path";
 import { KIND_TYPES } from "../activity.ts";
 import { type AuditInput, auditState } from "../audit.ts";
 import { STATE_WORDS } from "../whatsnext.ts";
-import { BASE_FIX, baseIssue, failsOnBase, short } from "./base.ts";
+import { BASE_FIX, baseCardText, baseIssue, baseVerdict, failsOnBase, latestFailed, RERUN_HELD, saidClears, type SaidHold, short } from "./base.ts";
 import { DEPLOY_WINDOW_MS, deployChanges, type DeployWord, failedAfterDeploy, shippedView, spanWords } from "./deploys.ts";
 import { span, WAKE_GRACE_MS } from "./clock.ts";
 import { type Db, TOUCH_TYPES } from "./db.ts";
@@ -332,6 +332,14 @@ const FIX_FRESH = "fix.fresh";
 const CHECKS_WAIT = "checks.wait";
 /** The setting (`<project>:base.fix`): the base branch's head a ci-fixer was started on, so a red commit gets one fixer. */
 const BASE_FIX_SETTING = "base.fix";
+/** The setting (`<project>:base.failed`): the checks failing on the base branch by their latest finished run, kept across its head moving and a restart. */
+const BASE_FAILED = "base.failed";
+/** The setting, per pull request (`<project>:base.said:<pr>`): a ci-fixer said its red is the base's (`SaidHold`), so it waits for the base. */
+const BASE_SAID = "base.said:";
+/** The setting (`<project>:base.card`): the one card for a red base nobody is fixing, and the pull requests it named. */
+const BASE_CARD = "base.card";
+/** The outcome of a ci-fixer that ended on the base's red having pushed nothing: no attempt of the pull request's own. */
+const ON_BASE = "base";
 /**
  * The setting, per project and pull request (`<project>:merge.owner:<pr>`), that keeps the owner's
  * merge of one that is not up to date and green yet: the head its branch is being updated from,
@@ -1850,6 +1858,8 @@ export class RunManager {
       this.setStatus(run, "idle");
       for (const name of secrets) this.event(run, "agent", "secret.asked", `the ${run.role} asked for ${name}`);
       await this.openCard(run, "blocked", outcome.reason, { detail: messageTail(message), choices: grantChoices(secrets) });
+    } else if (outcome.kind === "blocked" && place === "red" && !this.onProject(run) && (await this.saidBase(run, message))) {
+      // A ci-fixer that found the red to be the base's own: the pull request waits for the base, and the project gets one card, not one per pull request.
     } else if (outcome.kind === "blocked" && place === "build" && !this.onProject(run) && (await this.parkOnWait(run, outcome.reason))) {
       // A builder blocked only until another issue or pull request of the project lands: parked on it, no card. Before its own
       // pull request is read, since that one must not be handed over for a merge while it waits.
@@ -2047,6 +2057,8 @@ export class RunManager {
       return reread && rolesAt(this.d.roles(), "after-build", this.d.settings().off).length ? this.review(run, pr, why) : this.finishReady(run, pr.number, pr.url, why);
     }
     if (!fixer) return this.fixFresh(run, pr);
+    // What still fails is the base's: the ci-fixer is not sent back for it, and no attempt is counted.
+    if (!this.onProject(run) && (await this.heldByBase(run, pr, false))) return this.waitForChecks(run, pr);
     return this.nudge(run, `Checks are failing on pull request #${pr.number}. Read the failures (gh pr checks ${pr.number}), fix them, push, then end with READY PR ${pr.number}.`, `checks are red on pull request #${pr.number}`);
   }
 
@@ -2120,15 +2132,159 @@ export class RunManager {
     const base = await this.baseState();
     const name = this.d.baseBranch;
     const held = this.d.db.latestEvent(run.id, ["base.red", "base.green"])?.type === "base.red";
-    if (base && failsOnBase(pr.failed, base.failed)) {
-      if (!held) this.event(run, "code-host", "base.red", `pull request #${pr.number} waits for ${name}'s checks: ${pr.failed!.join(", ")} fail on ${name} at ${short(base.head)} too`);
-      await this.fixBase(base);
+    if (base && failsOnBase(pr.failed, this.baseFailing())) {
+      // Failing at the base's head, or on its last finished run while the checks of a head that just moved still run.
+      const atHead = failsOnBase(pr.failed, base.failed);
+      if (!held) {
+        const names = pr.failed!.join(", ");
+        this.event(run, "code-host", "base.red", `pull request #${pr.number} waits for ${name}'s checks: ${atHead ? `${names} fail on ${name} at ${short(base.head)} too` : `${names} failed on ${name}'s last finished run, and have not finished at ${short(base.head)} yet`}`);
+      }
+      if (atHead) await this.fixBase(base);
+      if (!held) await this.baseCard();
       return true;
     }
     if (!held) return false;
-    const why = base?.checks === "red" ? "its failing checks are its own now" : `${name} is green again${base ? ` at ${short(base.head)}` : ""}`;
-    this.event(run, "code-host", "base.green", `pull request #${pr.number} no longer waits for ${name}: ${why}; its checks run again`);
+    // A base that could not be read ends no hold: the pull requests are not updated on a guess.
+    if (!base && this.d.codeHost.baseChecks) return true;
+    const said = this.saidOf(pr.number);
+    if (said && !saidClears(said, pr.head, base)) return true;
+    const why = said && said.head !== pr.head ? "its branch moved" : base?.checks === "red" ? "its failing checks are its own now" : `${name} is green again${base ? ` at ${short(base.head)}` : ""}`;
+    await this.unhold(run, pr, handed, why);
+    return true;
+  }
+
+  /** The hold on the base ends: said once, and the pull request's checks run again. */
+  private async unhold(run: Run, pr: PrState, handed: boolean, why: string): Promise<void> {
+    this.d.db.deleteSetting(`${this.d.project}:${BASE_SAID}${pr.number}`);
+    this.event(run, "code-host", "base.green", `pull request #${pr.number} no longer waits for ${this.d.baseBranch}: ${why}; its checks run again`);
     await this.checksAgain(run, pr, handed);
+  }
+
+  /** What a ci-fixer said of a pull request's red being the base's, while the hold on its word stands. */
+  private saidOf(pr: number): SaidHold | null {
+    try {
+      return JSON.parse(this.d.db.setting(`${this.d.project}:${BASE_SAID}${pr}`) ?? "null") as SaidHold | null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * A ci-fixer ended `BLOCKED` naming the base's own red (`BASE RED: <checks>`, `baseVerdict`): no
+   * card of its own. The pull request waits for the base (`base.red`, the hold kept as `BASE_SAID`
+   * until the base moved and is green, `saidClears`), and the project's one card names it. A fixer
+   * that pushed nothing on a pull request handed over ends, giving its place back, and is no
+   * attempt of the pull request's; any other stays live on the pull request's checks, so what it
+   * pushed is read as usual once they pass. False when it said no such thing, the pull request is
+   * not open and red, or the base cannot be read: the card opens as written.
+   */
+  private async saidBase(run: Run, message: string): Promise<boolean> {
+    const checks = baseVerdict(message);
+    if (!checks || run.pr == null || !this.d.codeHost.baseChecks) return false;
+    const pr = await this.d.codeHost.pr(run.pr).catch(() => null);
+    if (!pr || pr.state !== "open" || pr.checks !== "red" || pr.mergeable === false) return false;
+    const base = await this.baseState();
+    if (!base) return false;
+    const name = this.d.baseBranch;
+    const said: SaidHold = { head: pr.head, base: base.head, checks };
+    this.d.db.setSetting(`${this.d.project}:${BASE_SAID}${pr.number}`, JSON.stringify(said));
+    const handed = this.d.db.followedRuns(this.d.project).filter((r) => r.pr === pr.number).at(-1);
+    const speaks = handed != null && pr.headAt != null && pr.headAt < run.started_at ? handed : run;
+    if (this.d.db.latestEvent(speaks.id, ["base.red", "base.green"])?.type !== "base.red") {
+      this.event(speaks, "code-host", "base.red", `pull request #${pr.number} waits for ${name}'s checks: the ${run.role} found ${checks.join(", ")} failing on ${name} too`);
+    }
+    if (speaks !== run) {
+      this.setStatus(run, "done", { outcome: ON_BASE, pr: pr.number });
+      this.closeCards(run, ["idle", "blocked", "screen", "ask", "permission"], "dismissed", "the run finished");
+      this.cleanup(run);
+    } else {
+      this.waitForChecks(run, pr);
+    }
+    await this.baseCard();
+    return true;
+  }
+
+  /** The pull requests waiting for the base branch, each with the run that speaks for it: a live run held in `checking`, or the last run that handed it over. */
+  private heldOnBase(): Array<{ run: Run; pr: number }> {
+    const speaking = [...this.d.db.liveRuns(this.d.project).filter((r) => r.pr != null), ...[...this.handedOver().values()].map((group) => group.at(-1)!)];
+    const out = new Map<number, Run>();
+    for (const run of speaking) {
+      if (run.issue.startsWith(BASE_FIX) || out.has(run.pr!)) continue;
+      if (this.d.db.latestEvent(run.id, ["base.red", "base.green"])?.type === "base.red") out.set(run.pr!, run);
+    }
+    return [...out].map(([pr, run]) => ({ run, pr }));
+  }
+
+  /** The base's card as the setting keeps it: the card and the pull requests it named. */
+  private baseCardTold(): { card: number; prs: number[] } | null {
+    try {
+      return JSON.parse(this.d.db.setting(`${this.d.project}:${BASE_CARD}`) ?? "null") as { card: number; prs: number[] } | null;
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * The one card for a red base nobody is fixing, on no run: the checks and every pull request
+   * waiting for them (`baseCardText`), written again as pull requests join or leave, closed once
+   * none waits or a ci-fixer has the base (a run on it live or handed over, or a card of its own:
+   * that card is the one). One the owner closed is not opened again for the pull requests it named.
+   * Its one choice asks for their checks again now (`answerBase`).
+   */
+  private async baseCard(): Promise<void> {
+    const { db, project } = this.d;
+    const key = `${project}:${BASE_CARD}`;
+    const told = this.baseCardTold();
+    const card = told ? db.getCard(told.card) : null;
+    const open = card?.status === "open" ? card : null;
+    const held = this.heldOnBase();
+    const onBase = (r: Run | null | undefined) => r?.issue.startsWith(BASE_FIX) ?? false;
+    const taken = db.liveRuns(project).some(onBase) || db.followedRuns(project).some(onBase) || db.openCards(undefined, project, true).some((c) => c.run_id != null && onBase(db.getRun(c.run_id)));
+    const name = this.d.baseBranch;
+    if (!held.length || taken) {
+      if (open) {
+        const why = held.length ? `a ci-fixer has ${name}` : `no pull request waits for ${name} any more`;
+        db.closeCard(open.id, "dismissed", why);
+        db.addEvent(project, null, "shogun", "card.closed", `stuck: ${why}`);
+        this.d.changed();
+      }
+      if (told && (open || !held.length)) db.deleteSetting(key);
+      return;
+    }
+    const prs = held.map((h) => h.pr).sort((a, b) => a - b);
+    if (told && !open && prs.every((pr) => told.prs.includes(pr))) return;
+    const base = await this.baseState();
+    const checks = [...new Set([...(base ? this.baseFailing() : []), ...prs.flatMap((pr) => this.saidOf(pr)?.checks ?? [])])];
+    const text = baseCardText(name, checks, held.map((h) => ({ pr: h.pr, title: h.run.title })), base?.url ?? null);
+    if (open) {
+      if (open.question !== text.question || open.detail !== text.detail) {
+        db.setCardText(open.id, text.question, text.detail);
+        db.setSetting(key, JSON.stringify({ card: open.id, prs }));
+        this.d.changed();
+      }
+      return;
+    }
+    const made = db.openCard({ project, run_id: null, kind: "stuck", question: text.question, detail: text.detail, choices: [{ label: RERUN_HELD, description: `each one is updated with ${name}, or its failing checks are run again where it is` }] });
+    db.setSetting(key, JSON.stringify({ card: made.id, prs }));
+    db.addEvent(project, null, "shogun", "card", `stuck: ${text.question.replace("\n", ": ")}`.slice(0, 300));
+    this.d.changed();
+    this.notifyStuck(made);
+  }
+
+  /** The owner's choice on the base's card: every held pull request's checks asked for again now. True when the card was that one. */
+  private async answerBase(card: Card, a: { option?: number; text?: string }, by: string): Promise<boolean> {
+    const { db, project } = this.d;
+    if (this.baseCardTold()?.card !== card.id) return false;
+    const choice = a.option !== undefined ? card.choices[a.option] : undefined;
+    if (!choice) return true;
+    for (const { run, pr } of this.heldOnBase()) {
+      const state = await this.d.codeHost.pr(pr).catch(() => null);
+      if (state?.state === "open") await this.unhold(run, state, !LIVE.includes(run.status), "the owner asked for its checks again");
+    }
+    db.closeCard(card.id, "answered", choice.label);
+    db.addEvent(project, null, by, "answer", `stuck: ${choice.label}`);
+    db.deleteSetting(`${project}:${BASE_CARD}`);
+    this.d.changed();
     return true;
   }
 
@@ -2144,7 +2300,23 @@ export class RunManager {
     if (this.baseAsked.at && Date.now() - this.baseAsked.at < (this.d.followEveryMs ?? 180_000)) return this.baseAsked.value;
     const value = await this.d.codeHost.baseChecks(this.d.baseBranch, this.deployWorkflow()).catch(() => null);
     this.baseAsked = { at: Date.now(), value };
+    if (value) {
+      const before = this.baseFailing();
+      const failing = latestFailed(before, value);
+      const key = `${this.d.project}:${BASE_FAILED}`;
+      if (!failing.length) this.d.db.deleteSetting(key);
+      else if (failing.join("\n") !== before.join("\n")) this.d.db.setSetting(key, JSON.stringify(failing));
+    }
     return value;
+  }
+
+  /** The checks failing on the base branch, each by its latest finished run (`latestFailed`), as of the last read. */
+  private baseFailing(): string[] {
+    try {
+      return JSON.parse(this.d.db.setting(`${this.d.project}:${BASE_FAILED}`) ?? "[]") as string[];
+    } catch {
+      return [];
+    }
   }
 
   /**
@@ -2746,7 +2918,11 @@ export class RunManager {
     if (state.mergeable === false) return this.resolve(run, state);
     if (state.checks === "pending" && state.head === run.head) return this.queue(run, WAITS.checks);
     // Red on the update: what broke is the meeting of the two, which is the ci-fixer's, not the owner's.
-    if (state.checks === "red" && state.head === run.head && this.updatedInLine(run)) return this.resolve(run, state, "red");
+    if (state.checks === "red" && state.head === run.head && this.updatedInLine(run)) {
+      // Unless what fails is the base's own: then it waits in line for the base, and no ci-fixer starts on it.
+      if (await this.heldByBase(run, state, false)) return this.queue(run, `${base}'s checks fail too`);
+      return this.resolve(run, state, "red");
+    }
     // A gitlink it moves is the owner's to merge, so what the base declares is known first.
     const submodules = await this.submodulePaths();
     if (submodules === null) return this.queue(run, `the submodules ${base} declares could not be read`);
@@ -4754,7 +4930,9 @@ export class RunManager {
     const what = !conflicting ? "has failing checks" : red ? `no longer merges cleanly with ${base} and has failing checks` : `no longer merges cleanly with ${base}`;
     const since = Date.now() - FIX_EVERY_MS;
     // A ci-fixer whose session never started did not run: its card already says why.
-    const last = this.d.db.prRuns(run.project, pr.number).findLast((r) => this.placeOfRun(r) === "red" && r.started_at >= since && !r.outcome?.startsWith(NOT_STARTED));
+    // Nor is one that ended on the base's red an attempt of the pull request's, but a second within the day is: the base's word is not taken in a loop.
+    const today = this.d.db.prRuns(run.project, pr.number).filter((r) => this.placeOfRun(r) === "red" && r.started_at >= since && !r.outcome?.startsWith(NOT_STARTED));
+    const last = today.findLast((r) => r.outcome !== ON_BASE) ?? (today.length > 1 ? today.at(-1) : undefined);
     // Told once per ci-fixer run, and once a day when none could start.
     const type = last ? "pr.broken" : "fix.skipped";
     if (this.d.db.runEvents(run.id).some((e) => e.type === type && e.ts >= (last?.started_at ?? since))) return;
@@ -4918,6 +5096,7 @@ export class RunManager {
       let read: Promise<Issue[] | null> | undefined;
       const issues = () => (read ??= this.openIssues());
       await this.closeMovedOn(issues);
+      await this.baseCard();
       if (this.d.started?.() !== false) {
         const open = await issues();
         if (open) await this.syncTasks(open);
@@ -5607,6 +5786,7 @@ export class RunManager {
 
   private async answerStuck(card: Card, a: { option?: number; text?: string }, by: string): Promise<void> {
     if (await this.answerDeploy(card, a, by)) return;
+    if (await this.answerBase(card, a, by)) return;
     const { db, project } = this.d;
     const issue = card.issue!;
     const park = this.parkOf(issue);
