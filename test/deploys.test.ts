@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { deployChanges, failedAfterDeploy, liveMedian, shippedView, shipWords, spanWords } from "../src/core/deploys.ts";
+import { DEPLOY_ITSELF, deployChanges, episodeDetail, failedAfterDeploy, failedCheck, lastFinished, legacyEpisode, liveMedian, passedLast, readEpisode, shippedView, shipWords, spanWords, withDeploy } from "../src/core/deploys.ts";
 import type { DeployRun } from "../src/core/types.ts";
 
 const T0 = Date.UTC(2026, 9, 8, 12);
@@ -89,5 +89,52 @@ describe("a red deploy whose deploy job passed", () => {
     expect(failedAfterDeploy([job("build", "success"), job("smoke", "failure")])).toBeNull();
     expect(failedAfterDeploy([job("deploy", "success"), job("smoke", "success")])).toBeNull();
     expect(failedAfterDeploy([])).toBeNull();
+  });
+});
+
+describe("a failure that goes on", () => {
+  it("names a check the same way whatever order its jobs failed in, and the deploy itself when no job after it did", () => {
+    expect(failedCheck(["smoke", "audit"])).toBe("audit, smoke");
+    expect(failedCheck(["audit", "smoke"])).toBe("audit, smoke");
+    expect(failedCheck(null)).toBe(DEPLOY_ITSELF);
+    expect(failedCheck([])).toBe(DEPLOY_ITSELF);
+  });
+
+  it("lists each deploy with what it carried, a deploy run again in its place, and says when auto-merge waits on it", () => {
+    let e = { check: "smoke", smoke: true, deploys: [{ run: 1, url: "https://example.com/runs/1", prs: [41] }] };
+    expect(episodeDetail("https://example.com/issues/7", e, false)).toBe("https://example.com/issues/7\n\nsmoke failed after this deploy went live:\n- deploy 1, carrying #41: https://example.com/runs/1");
+    e = withDeploy(e, { run: 2, url: "https://example.com/runs/2", prs: [42, 43] });
+    e = withDeploy(e, { run: 3, url: "https://example.com/runs/3", prs: [] });
+    e = withDeploy(e, { run: 2, url: "https://example.com/runs/2", prs: [42, 43] });
+    expect(e.deploys.map((d) => d.run)).toEqual([1, 2, 3]);
+    expect(episodeDetail("https://example.com/issues/7", e, true).split("\n").slice(2)).toEqual([
+      "smoke failed after each of these 3 deploys went live:",
+      "- deploy 1, carrying #41: https://example.com/runs/1",
+      "- deploy 2, carrying #42, #43: https://example.com/runs/2",
+      "- deploy 3: https://example.com/runs/3",
+      "",
+      "Auto-merge waits while this card is open: it goes on once a deploy passes or you answer.",
+    ]);
+    expect(episodeDetail("", { check: DEPLOY_ITSELF, smoke: false, deploys: e.deploys.slice(0, 2) }, false).split("\n")[0]).toBe("The 2 deploys that failed:");
+    expect(readEpisode(JSON.stringify(e))).toEqual(e);
+    expect(readEpisode("not json")).toBeNull();
+    expect(readEpisode(null)).toBeNull();
+  });
+
+  it("is over once the latest deploy that finished passed, whatever is running or was cancelled after it", () => {
+    const bad = run(T0, { conclusion: "failure", afterDeploy: ["smoke"] });
+    const good = run(T0 + 30 * MIN);
+    const going = run(T0 + 60 * MIN, { status: "in_progress", conclusion: null, finishedAt: null });
+    const dropped = run(T0 + 50 * MIN, { conclusion: "cancelled" });
+    expect(passedLast([bad])).toBeNull();
+    expect(lastFinished([good, bad])!.id).toBe(good.id);
+    expect(passedLast([bad, good, going, dropped])!.id).toBe(good.id);
+    expect(passedLast([good, run(T0 + 40 * MIN, { conclusion: "failure" })])).toBeNull();
+    expect(passedLast([])).toBeNull();
+  });
+
+  it("reads the episode of a card opened before episodes were kept from its own words", () => {
+    expect(legacyEpisode("#7 Add a health endpoint\nthe release of #41 is live; smoke, audit failed after it: rerun the failed jobs, or open a ci-fixer on main?", "https://example.com/issues/7\n\nhttps://example.com/runs/9", 9)).toEqual({ check: "audit, smoke", smoke: true, deploys: [{ run: 9, url: "https://example.com/runs/9", prs: [41] }] });
+    expect(legacyEpisode("#7 Add a health endpoint\nthe deploy of #41 failed: retry it, or open a ci-fixer on main?", null, 9)).toEqual({ check: DEPLOY_ITSELF, smoke: false, deploys: [{ run: 9, url: "", prs: [41] }] });
   });
 });

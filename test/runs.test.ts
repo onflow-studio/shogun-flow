@@ -6330,6 +6330,95 @@ describe("the deploys", () => {
     expect(db.getCard(card!.id)).toMatchObject({ status: "answered", answer: "fix the base (ci-fixer)" });
   });
 
+  describe("a check that keeps failing deploy after deploy", () => {
+    /** Issue 8's pull request #42, merged `ago` ms ago. */
+    const mergedOther = async (ago: number) => {
+      const run = await runs.start(OTHER, "dispatcher");
+      db.updateRun(run.id, { status: "done", outcome: "ready", pr: 42, ended_at: Date.now() - ago - MIN, merged_at: Date.now() - ago });
+      return db.getRun(run.id)!;
+    };
+
+    beforeEach(() => {
+      tracker.deployJobs = async () => [
+        { name: "deploy", conclusion: "success" },
+        { name: "smoke", conclusion: "failure" },
+      ];
+    });
+
+    it("adds a later deploy that fails the same check to the open card instead of opening another", async () => {
+      await merged(60 * MIN);
+      deploys = [dep(Date.now() - 50 * MIN, { conclusion: "failure" })];
+      await runs.monitor();
+      const [card] = db.openCards();
+      const other = await mergedOther(30 * MIN);
+      deploys = [deploys[0]!, dep(Date.now() - 20 * MIN, { conclusion: "failure" })];
+      await runs.monitor();
+      await runs.monitor();
+      const stuck = db.openCards().filter((c) => c.kind === "stuck");
+      expect(stuck.map((c) => c.id)).toEqual([card!.id]);
+      // One question, as asked the first time; the detail lists each deploy with what it carried.
+      expect(stuck[0]!.question).toBe(card!.question);
+      expect(stuck[0]!.detail).toBe(
+        [
+          "https://github.com/acme/widgets/issues/7",
+          "",
+          "smoke failed after each of these 2 deploys went live:",
+          "- deploy 9000, carrying #41: https://github.com/acme/widgets/actions/runs/9000",
+          "- deploy 9001, carrying #42: https://github.com/acme/widgets/actions/runs/9001",
+        ].join("\n"),
+      );
+      expect(db.runEvents(other.id).filter((e) => e.type === "card.updated").map((e) => e.summary)).toEqual(["smoke failed after deploy 9001 too carrying #42: added to the card already open on it, 2 deploys now"]);
+      expect(db.runEvents(other.id).filter((e) => e.type === "card")).toEqual([]);
+      // Its rerun reruns the latest deploy's failed jobs.
+      expect(stuck[0]!.choices[0]).toMatchObject({ label: "rerun the failed jobs", description: "only the failed jobs of deploy 9001 run again; the release is not deployed again" });
+      await runs.answer(card!.id, { option: 0 });
+      expect(reran).toEqual([-9001]);
+    });
+
+    it("adds it to a snoozed card too, and opens a card of its own for a different check", async () => {
+      await merged(60 * MIN);
+      deploys = [dep(Date.now() - 50 * MIN, { conclusion: "failure" })];
+      await runs.monitor();
+      const [card] = db.openCards();
+      db.snoozeCard(card!.id, Date.now() + 60 * MIN);
+      await mergedOther(30 * MIN);
+      deploys = [deploys[0]!, dep(Date.now() - 20 * MIN, { conclusion: "failure" })];
+      await runs.monitor();
+      expect(db.openCards().filter((c) => c.kind === "stuck")).toEqual([]);
+      expect(db.getCard(card!.id)!.detail).toContain("- deploy 9001, carrying #42");
+      // Another check fails after the next deploy: that is another question.
+      tracker.deployJobs = async () => [
+        { name: "deploy", conclusion: "success" },
+        { name: "migrations", conclusion: "failure" },
+      ];
+      const third = await runs.start({ ...OTHER, id: "9", title: "Add a ping endpoint" }, "dispatcher");
+      db.updateRun(third.id, { status: "done", outcome: "ready", pr: 43, ended_at: Date.now() - 11 * MIN, merged_at: Date.now() - 10 * MIN });
+      deploys = [...deploys, dep(Date.now() - 5 * MIN, { conclusion: "failure" })];
+      await runs.monitor();
+      expect(db.openCards().filter((c) => c.kind === "stuck").map((c) => c.question)).toEqual(["#9 Add a ping endpoint\nthe release of #43 is live; migrations failed after it: rerun the failed jobs, or open a ci-fixer on main?"]);
+    });
+
+    it("folds the cards an older build opened one per failed deploy into the oldest", async () => {
+      const a = await merged(60 * MIN);
+      const b = await mergedOther(30 * MIN);
+      const old = (run: Run, pr: number, deploy: number) => {
+        const card = db.openCard({ project: "acme/widgets", run_id: null, issue: run.issue, kind: "stuck", question: `#${run.issue} ${run.title}\nthe release of #${pr} is live; smoke failed after it: rerun the failed jobs, or open a ci-fixer on main?`, detail: `${run.url}\n\nhttps://github.com/acme/widgets/actions/runs/${deploy}`, choices: [{ label: "rerun the failed jobs" }] });
+        db.setSetting(`acme/widgets:deploy.card:${card.id}`, String(deploy));
+        return card;
+      };
+      const first = old(a, 41, 9000);
+      const second = old(b, 42, 9001);
+      deploys = [dep(Date.now() - 50 * MIN, { conclusion: "failure" }), dep(Date.now() - 20 * MIN, { conclusion: "failure" })];
+      db.setSetting("acme/widgets:deploys", JSON.stringify({ 9000: "live", 9001: "live" }));
+      await runs.monitor();
+      expect(db.getCard(second.id)).toMatchObject({ status: "dismissed", answer: `the same failure as card ${first.id}` });
+      const kept = db.getCard(first.id)!;
+      expect(kept.status).toBe("open");
+      expect(kept.detail).toContain("smoke failed after each of these 2 deploys went live:\n- deploy 9000, carrying #41: https://github.com/acme/widgets/actions/runs/9000\n- deploy 9001, carrying #42: https://github.com/acme/widgets/actions/runs/9001");
+      expect(db.events(100, "acme/widgets").find((e) => e.type === "card.closed")!.summary).toBe("2 cards asked about smoke failing after a deploy: one is kept, with all 2 deploys on it, and the other is closed");
+    });
+  });
+
   it("keeps a merge live once its deploy is no longer among the runs read", async () => {
     await merged(30 * MIN);
     deploys = [dep(Date.now() - 20 * MIN)];

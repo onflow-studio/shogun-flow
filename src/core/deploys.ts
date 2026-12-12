@@ -134,3 +134,89 @@ export function spanWords(ms: number): string {
   const h = Math.floor(m / 60);
   return m % 60 ? `${h} h ${m % 60} min` : `${h} h`;
 }
+
+/** The check an outright failed deploy failed on: the deploy itself. */
+export const DEPLOY_ITSELF = "the deploy";
+
+/** One failed deploy on a card: its run, where to read it, and the pull requests it carried. */
+export interface EpisodeDeploy {
+  run: number;
+  url: string;
+  prs: number[];
+}
+
+/**
+ * A failure that goes on: the check that fails (`failedCheck`), whether the release went live before it
+ * failed (`smoke`: a job after the deploy job, so production runs code its check refuses), and every deploy
+ * that failed on it since the card opened, oldest first. One card, and one question, for all of them.
+ */
+export interface Episode {
+  check: string;
+  smoke: boolean;
+  deploys: EpisodeDeploy[];
+}
+
+/** The name a failing check is known by across deploys: the jobs that failed after the deploy job, else the deploy itself. */
+export const failedCheck = (afterDeploy?: string[] | null): string => (afterDeploy?.length ? [...afterDeploy].sort().join(", ") : DEPLOY_ITSELF);
+
+/** An episode with one more deploy; a deploy already on it (run again) is written over, in its place. */
+export function withDeploy(e: Episode, d: EpisodeDeploy): Episode {
+  const at = e.deploys.findIndex((x) => x.run === d.run);
+  return { ...e, deploys: at < 0 ? [...e.deploys, d] : e.deploys.map((x, i) => (i === at ? d : x)) };
+}
+
+/** An episode kept as a setting, read back; null when it is not one. */
+export function readEpisode(text: string | null): Episode | null {
+  if (!text) return null;
+  try {
+    const e = JSON.parse(text) as Partial<Episode>;
+    if (typeof e.check !== "string" || !Array.isArray(e.deploys)) return null;
+    return { check: e.check, smoke: e.smoke === true, deploys: e.deploys.filter((d) => typeof d?.run === "number").map((d) => ({ run: d.run, url: String(d.url ?? ""), prs: Array.isArray(d.prs) ? d.prs.filter((n) => typeof n === "number") : [] })) };
+  } catch {
+    return null;
+  }
+}
+
+/** What auto-merge says while it waits on a release whose check failed (`merge.holdOnFailedDeploy`). */
+export const holdWords = (check: string): string => `the last deploy went live and ${check} failed after it: auto-merge waits until a deploy passes or the owner answers its card`;
+
+/**
+ * A deploy card's detail: the first merge's address (`head`), then each failed deploy with what it carried,
+ * and, while auto-merge waits on it (`holds`), a line saying so.
+ */
+export function episodeDetail(head: string, e: Episode, holds: boolean): string {
+  const lines = e.deploys.map((d) => `- deploy ${d.run}${d.prs.length ? `, carrying ${d.prs.map((pr) => `#${pr}`).join(", ")}` : ""}: ${d.url}`);
+  const many = e.deploys.length > 1;
+  const title = e.smoke ? `${e.check} failed after ${many ? `each of these ${e.deploys.length} deploys` : "this deploy"} went live:` : many ? `The ${e.deploys.length} deploys that failed:` : "The deploy that failed:";
+  const hold = holds ? ["", "Auto-merge waits while this card is open: it goes on once a deploy passes or you answer."] : [];
+  return [head, "", title, ...lines, ...hold].join("\n").trim();
+}
+
+/** The latest deploy run that finished with a verdict (not cancelled or skipped); null without one. */
+export function lastFinished(runs: DeployRun[]): DeployRun | null {
+  return (
+    [...runs]
+      .filter((r) => green(r) || red(r))
+      .sort((a, b) => a.startedAt - b.startedAt)
+      .at(-1) ?? null
+  );
+}
+
+/** The latest finished deploy when it passed, so every earlier failure is over; null otherwise. */
+export function passedLast(runs: DeployRun[]): DeployRun | null {
+  const last = lastFinished(runs);
+  return last && green(last) ? last : null;
+}
+
+/** An episode read off a card opened before episodes were kept: its check from the question, its one deploy from the run kept for it. */
+export function legacyEpisode(question: string, detail: string | null, run: number): Episode {
+  const smoke = /is live; (.+) failed after it:/.exec(question);
+  const pr = /the (?:release|deploy) of #(\d+)/.exec(question);
+  const url =
+    (detail ?? "")
+      .split("\n")
+      .map((l) => l.trim())
+      .filter((l) => /^https?:\/\//.test(l))
+      .at(-1) ?? "";
+  return { check: smoke ? failedCheck(smoke[1]!.split(", ")) : DEPLOY_ITSELF, smoke: !!smoke, deploys: [{ run, url, prs: pr ? [Number(pr[1])] : [] }] };
+}

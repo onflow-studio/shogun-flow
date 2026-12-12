@@ -12,7 +12,7 @@ import { isQuiet } from "../log.ts";
 import { type AuditInput, auditState } from "../audit.ts";
 import { STATE_WORDS } from "../whatsnext.ts";
 import { BASE_FIX, baseCardText, baseIssue, baseVerdict, failsOnBase, latestFailed, RERUN_HELD, saidClears, type SaidHold, short } from "./base.ts";
-import { DEPLOY_WINDOW_MS, deployChanges, type DeployWord, failedAfterDeploy, shippedView, spanWords } from "./deploys.ts";
+import { DEPLOY_ITSELF, DEPLOY_WINDOW_MS, deployChanges, type DeployWord, type Episode, episodeDetail, failedAfterDeploy, failedCheck, legacyEpisode, passedLast, readEpisode, shippedView, spanWords, withDeploy } from "./deploys.ts";
 import { span, WAKE_GRACE_MS } from "./clock.ts";
 import { type Db, TOUCH_TYPES } from "./db.ts";
 import { type About, blockersCardText, blockersIn, groupBlockers, type Own, type Pairs, pairsOf, queueable, refsText, samePairs, seenBefore, withoutBlockers, withoutIssue } from "./blockers.ts";
@@ -6611,10 +6611,11 @@ export class RunManager {
     if (!source) return;
     const { codeHost, db, project } = this.d;
     if (source.kind === "workflow" ? !codeHost.deploys : !codeHost.deployStatuses) return;
+    this.foldDeployCards();
     const merged = db.mergedRuns(now - DEPLOY_WINDOW_MS, project);
     if (!merged.length) return;
     // A merge live on a run whose later jobs failed is read again while that deploy's card is open, so it closes once they pass.
-    const carded = new Set(db.openCards(undefined, project).flatMap((c) => (c.kind === "stuck" && !c.run_id ? [db.setting(`${project}:deploy.card:${c.id}`)] : [])).filter((id): id is string => id !== null));
+    const carded = new Set(this.deployCards().flatMap((c) => c.episode.deploys.map((d) => String(d.run))));
     const live = new Set(db.shipped(project).filter((s) => s.state === "live" && !carded.has(String(s.deploy_run))).map((s) => s.pr));
     const all = [...new Map(merged.map((r) => [r.pr!, { pr: r.pr!, mergedAt: r.merged_at! }])).values()];
     const merges = all.filter((m) => !live.has(m.pr));
@@ -6647,11 +6648,11 @@ export class RunManager {
         // Live, but a job after the deploy failed: said as a failure too, and the card offers to rerun only those jobs.
         if (c.run.afterDeploy?.length) {
           db.addEvent(project, first?.id ?? null, "code-host", "deploy.failed", `deploy ${c.run.id} is live, but ${c.run.afterDeploy.join(", ")} failed after it${carrying}: ${c.run.url}`);
-          if (first) await this.deployFailedCard(first, c.run.id, c.run.url, c.run.afterDeploy);
+          await this.deployFailedCard(first, c.run.id, c.run.url, c.carries, c.run.afterDeploy);
         }
       } else {
         db.addEvent(project, first?.id ?? null, "code-host", "deploy.failed", `deploy ${c.run.id} failed${carrying}: ${c.run.url}`);
-        if (first) await this.deployFailedCard(first, c.run.id, c.run.url);
+        await this.deployFailedCard(first, c.run.id, c.run.url, c.carries);
       }
     }
     for (const s of shippedView(merges, runs)) {
@@ -6667,8 +6668,72 @@ export class RunManager {
         }
       }
     }
+    // The latest deploy passed: whatever failed before it is over, so its card closes.
+    const passed = passedLast(runs);
+    if (passed) {
+      for (const { card, episode } of this.deployCards()) {
+        db.closeCard(card.id, "dismissed", `deploy ${passed.id} passed`);
+        db.addEvent(project, null, "shogun", "card.closed", `deploy ${passed.id} passed: the card on ${episode.check === DEPLOY_ITSELF ? "the failed deploy" : `${episode.check} failing after a deploy`} is closed`);
+        this.d.changed();
+      }
+    }
     db.setSetting(key, JSON.stringify(next));
     if (changes.length) this.d.changed();
+  }
+
+  /**
+   * The project's deploy cards that still wait for the owner (snoozed ones and those still being read too), each
+   * with its episode: the check that fails and every deploy that failed on it. A card an older build opened
+   * has none kept, and gets it from its own words (`legacyEpisode`).
+   */
+  private deployCards(): Array<{ card: Card; episode: Episode }> {
+    const { db, project } = this.d;
+    return db.stuckCards(project).flatMap((card) => {
+      const run = db.setting(`${project}:deploy.card:${card.id}`);
+      if (run === null) return [];
+      return [{ card, episode: readEpisode(db.setting(`${project}:deploy.episode:${card.id}`)) ?? legacyEpisode(card.question, card.detail, Number(run)) }];
+    });
+  }
+
+  /** Writes a deploy card's episode: the settings, the detail listing every deploy with what it carried, and the choices naming the latest run, which a retry runs again. */
+  private writeEpisode(card: Card, e: Episode): void {
+    const { db, project } = this.d;
+    const latest = e.deploys.at(-1)!;
+    db.setSetting(`${project}:deploy.episode:${card.id}`, JSON.stringify(e));
+    db.setSetting(`${project}:deploy.card:${card.id}`, String(latest.run));
+    db.updateCardDetail(card.id, episodeDetail((card.detail ?? "").split("\n")[0] ?? "", e, false));
+    db.setCardChoices(card.id, this.deployChoices(latest.run, e.smoke));
+  }
+
+  /** A deploy card's choices: only the failed jobs again when the release is live, else the whole deploy (a workflow only), and a ci-fixer on the base. */
+  private deployChoices(runId: number, smoke: boolean): Choice[] {
+    const workflow = this.d.deploySource?.()?.kind === "workflow";
+    const fixer = !!this.roleAt("red") && !!this.d.codeHost.baseChecks;
+    return [
+      ...(workflow && smoke ? [{ label: RERUN_FAILED, description: `only the failed jobs of deploy ${runId} run again; the release is not deployed again` }] : []),
+      ...(workflow && !smoke ? [{ label: "retry the deploy", description: `the deploy workflow runs again on ${this.d.baseBranch}` }] : []),
+      ...(fixer ? [{ label: "fix the base (ci-fixer)", description: `a ci-fixer reads why ${this.d.baseBranch} fails and opens a pull request for it` }] : []),
+    ];
+  }
+
+  /**
+   * Several open cards on one failing check become one: the oldest is kept with every deploy on it, the others
+   * close. Cards an older build opened one per failed deploy are folded this way on the first pass.
+   */
+  private foldDeployCards(): void {
+    const { db, project } = this.d;
+    const byCheck = new Map<string, Array<{ card: Card; episode: Episode }>>();
+    for (const c of this.deployCards()) byCheck.set(c.episode.check, [...(byCheck.get(c.episode.check) ?? []), c]);
+    for (const [check, cards] of byCheck) {
+      if (cards.length < 2) continue;
+      const [kept, ...rest] = cards;
+      let episode = kept!.episode;
+      for (const c of rest) for (const d of c.episode.deploys) episode = withDeploy(episode, d);
+      this.writeEpisode(kept!.card, episode);
+      for (const c of rest) db.closeCard(c.card.id, "dismissed", `the same failure as card ${kept!.card.id}`);
+      db.addEvent(project, null, "shogun", "card.closed", `${cards.length} cards asked about ${check === DEPLOY_ITSELF ? "the failed deploy" : `${check} failing after a deploy`}: one is kept, with all ${episode.deploys.length} deploys on it, and ${rest.length === 1 ? "the other is" : `the other ${rest.length} are`} closed`);
+      this.d.changed();
+    }
   }
 
   /**
@@ -6700,31 +6765,42 @@ export class RunManager {
   }
 
   /**
-   * One card for a failed deploy, on the merged run's issue: retry the deploy (a workflow only: a commit status
-   * cannot be run again), or a ci-fixer on the base. When the run's deploy job passed and only another job
-   * failed (`failedAfterDeploy` over `CodeHost.deployJobs`), the card says the release is live and its retry
-   * reruns only the failed jobs. With neither choice no card opens; the `deploy.failed`
-   * event and Home's stopped item say it. A card already open for the issue is kept.
+   * One card per failing check: a failed deploy opens it on the first merge it carried (retry the deploy, a
+   * workflow only since a commit status cannot be run again, or a ci-fixer on the base; when the deploy job
+   * passed and only another job failed, `failedAfterDeploy`, the card says the release is live and its retry
+   * reruns only the failed jobs). While a card on the same check is open, a later deploy failing on it is added
+   * to that card (its detail lists every deploy with the pull requests it carried, `episodeDetail`; a
+   * `card.updated` event, no new ping), never a second card. With no choice no card opens; the `deploy.failed`
+   * event and Home's stopped item say it. Another stuck card already open on the issue is kept.
    */
-  private async deployFailedCard(merged: Run, runId: number, url: string, afterDeploy: string[] | null = null): Promise<void> {
+  private async deployFailedCard(merged: Run | null, runId: number, url: string, carries: number[], afterDeploy: string[] | null = null): Promise<void> {
     const { db, project } = this.d;
-    if (db.openCards(undefined, project).some((c) => c.kind === "stuck" && c.issue === merged.issue && !c.run_id)) return;
     const workflow = this.d.deploySource?.()?.kind === "workflow";
     // The deploy job passed and only a later one failed: the release is live, and only the failed jobs run again.
     const after = workflow && afterDeploy?.length ? afterDeploy : null;
-    const retry = workflow && !after;
-    const fixer = !!this.roleAt("red") && !!this.d.codeHost.baseChecks;
-    const choices: Choice[] = [
-      ...(after ? [{ label: RERUN_FAILED, description: `only the failed jobs of deploy ${runId} run again; the release is not deployed again` }] : []),
-      ...(retry ? [{ label: "retry the deploy", description: `the deploy workflow runs again on ${this.d.baseBranch}` }] : []),
-      ...(fixer ? [{ label: "fix the base (ci-fixer)", description: `a ci-fixer reads why ${this.d.baseBranch} fails and opens a pull request for it` }] : []),
-    ];
+    const check = failedCheck(after);
+    const deploy = { run: runId, url, prs: carries };
+    const open = this.deployCards().find((c) => c.episode.check === check);
+    if (open) {
+      const episode = withDeploy(open.episode, deploy);
+      this.writeEpisode(open.card, episode);
+      const carrying = carries.length ? ` carrying ${carries.map((pr) => `#${pr}`).join(", ")}` : "";
+      db.addEvent(project, merged?.id ?? null, "shogun", "card.updated", `${after ? `${check} failed after deploy ${runId} too` : `deploy ${runId} failed too`}${carrying}: added to the card already open on it, ${episode.deploys.length} deploys now`);
+      this.d.changed();
+      return;
+    }
+    if (!merged) return;
+    if (db.stuckCards(project).some((c) => c.issue === merged.issue)) return;
+    const choices = this.deployChoices(runId, !!after);
     if (!choices.length) return;
+    const retry = workflow && !after;
     const question = after
       ? `${issueRef(merged.issue)} ${merged.title}\nthe release of #${merged.pr} is live; ${after.join(", ")} failed after it: rerun the failed jobs, or open a ci-fixer on ${this.d.baseBranch}?`
       : `${issueRef(merged.issue)} ${merged.title}\nthe deploy of #${merged.pr} failed: ${retry ? "retry it, or open" : "open"} a ci-fixer on ${this.d.baseBranch}?`;
-    const card = db.openCard({ project, run_id: null, issue: merged.issue, kind: "stuck", question: question.slice(0, 600), detail: `${merged.url}\n\n${url}`, choices });
+    const episode: Episode = { check, smoke: !!after, deploys: [deploy] };
+    const card = db.openCard({ project, run_id: null, issue: merged.issue, kind: "stuck", question: question.slice(0, 600), detail: episodeDetail(merged.url, episode, false), choices });
     db.setSetting(`${project}:deploy.card:${card.id}`, String(runId));
+    db.setSetting(`${project}:deploy.episode:${card.id}`, JSON.stringify(episode));
     db.addEvent(project, merged.id, "shogun", "card", `stuck: ${question.replace("\n", ": ")}`.slice(0, 300));
     this.d.changed();
     this.notifyStuck(card);
