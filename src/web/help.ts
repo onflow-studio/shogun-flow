@@ -71,6 +71,7 @@ export const ROLE_PLACES: Array<{ on: string; runs: string }> = [
   { on: "red", runs: "on a handed-over pull request that turns red (ci-fixer)" },
   { on: "after-merge", runs: "on a pull request once it is merged" },
   { on: "card", runs: "when a card opens, before the inbox and the phone see it (triage)" },
+  { on: "follow-up", runs: "when a merge leaves checks for you, run first on this machine (verifier)" },
   { on: "every 30m", runs: "on the project as a whole, once per period" },
 ];
 

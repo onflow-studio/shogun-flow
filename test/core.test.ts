@@ -1195,7 +1195,7 @@ describe("adapters and config", () => {
     expect(c.dispatch.maxAgents).toBe(3);
     expect(c.agent.permissions).toBeUndefined();
     expect(c.roles.review).toBe(true);
-    expect(c.merge).toEqual({ auto: false, method: "squash", allowSetup: [] });
+    expect(c.merge).toEqual({ auto: false, method: "squash", allowSetup: [], train: { on: false, max: 5, waitMinutes: 3, slow: [], reruns: 1 } });
     expect(c.tracker.holdLabel).toBe("shogun:hold");
     expect(ConfigSchema.safeParse({ merge: { method: "fast-forward" } }).success).toBe(false);
     expect(c.roles.ciFixer).toBe(true);
@@ -1291,7 +1291,7 @@ describe("adapters and config", () => {
   it("refuses a role whose trigger it does not know, saying what it knows", () => {
     const role = parseRole("audit.md", "---\nname: audit\non: nightly\n---\nAudit", "repository");
     expect(role.trigger).toBeNull();
-    expect(role.error).toBe('audit.md: on: "nightly" is not a trigger shogun-flow knows. use a place (plan, before-build, build, after-build, red, after-merge), card, escalation, a schedule (every 30m, every 2h when idle, at 07:00, at 07:30 mon) or an event (on deploy.failed)');
+    expect(role.error).toBe('audit.md: on: "nightly" is not a trigger shogun-flow knows. use a place (plan, before-build, build, after-build, red, after-merge), card, escalation, follow-up, a schedule (every 30m, every 2h when idle, at 07:00, at 07:30 mon) or an event (on deploy.failed)');
     expect(parseRole("audit.md", "---\non: every 1m\n---\nAudit", "repository").error).toContain("every 5 minutes at the most often");
   });
 

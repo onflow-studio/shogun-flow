@@ -16,6 +16,7 @@ import { makeCodeHost, makeTracker } from "../adapters/trackers.ts";
 import { githubGate } from "../adapters/gh-backoff.ts";
 import { endProcess, listProcesses } from "../adapters/processes.ts";
 import { WorktreeWorkspace } from "../adapters/worktree.ts";
+import { GitTrainYard } from "../adapters/train-yard.ts";
 import { baseAttribution } from "../adapters/attribution.ts";
 import { attributionOf } from "../core/attribution.ts";
 import { LoopHealth, stuckLine } from "../core/loops.ts";
@@ -347,6 +348,8 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
         tracker,
         codeHost,
         workspace: new WorktreeWorkspace(repo, baseBranch, paths.worktrees),
+        // The merge train's own checkout, beside the worktrees and never one of them.
+        yard: new GitTrainYard(repo, join(paths.data, "train")),
         agent: agents[baseAgent(config.agent.kind) as AgentKind],
         agents,
         sessions,

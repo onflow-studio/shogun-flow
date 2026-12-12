@@ -5,7 +5,7 @@ import { type ActivityKind, type ActivityRow, KIND_TYPES, PLUMBING, searchedNumb
 import { sampleMinute, type UsageSample } from "./accounts.ts";
 import type { BedrockTokens } from "./bedrock.ts";
 import { type Sample, thin } from "./metrics.ts";
-import { HELD, LIVE, MERGE_QUEUED, OWNER_WAITS, type Card, type CardKind, type Choice, type CtoRecord, type EventRow, type ChatKind, type HrMessage, type FinishedRun, type MergedPr, type ReportState, type RoleStats, type Run, type SessionUsage, type ShippedRow, type TokenStats, type TouchStats, type TriageRule, type TriageVerdict, type Usage } from "./types.ts";
+import { HELD, LIVE, MERGE_QUEUED, OWNER_WAITS, type Card, type CardKind, type Choice, type CtoRecord, type VerifyRecord, type EventRow, type ChatKind, type HrMessage, type FinishedRun, type MergedPr, type ReportState, type RoleStats, type Run, type SessionUsage, type ShippedRow, type TokenStats, type TouchStats, type TriageRule, type TriageVerdict, type Usage } from "./types.ts";
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS runs (
@@ -75,7 +75,7 @@ function run(r: Row): Run {
 }
 
 function card(r: Row): Card {
-  return { ...(r as unknown as Card), choices: JSON.parse(String(r.choices)) as Choice[], triage: (r.triage as TriageVerdict | null) ?? null, before: r.before ? (JSON.parse(String(r.before)) as Card["before"]) : null, pattern: (r.pattern as string | null) ?? null, snoozed_until: (r.snoozed_until as number | null) ?? null, report_state: r.report_state ? JSON.parse(String(r.report_state)) as ReportState : null, reread_heads: r.reread_heads ? JSON.parse(String(r.reread_heads)) as string[] : [], cto: r.cto ? (JSON.parse(String(r.cto)) as CtoRecord) : null };
+  return { ...(r as unknown as Card), choices: JSON.parse(String(r.choices)) as Choice[], triage: (r.triage as TriageVerdict | null) ?? null, before: r.before ? (JSON.parse(String(r.before)) as Card["before"]) : null, pattern: (r.pattern as string | null) ?? null, snoozed_until: (r.snoozed_until as number | null) ?? null, report_state: r.report_state ? JSON.parse(String(r.report_state)) as ReportState : null, reread_heads: r.reread_heads ? JSON.parse(String(r.reread_heads)) as string[] : [], cto: r.cto ? (JSON.parse(String(r.cto)) as CtoRecord) : null, verify: r.verify ? (JSON.parse(String(r.verify)) as VerifyRecord) : null };
 }
 
 function triageRule(r: Row): TriageRule {
@@ -103,7 +103,7 @@ export class Db {
     if (!columns.includes("ports")) this.db.exec("ALTER TABLE runs ADD COLUMN ports TEXT");
     this.migrateCards();
     const cardColumns = (this.db.prepare("PRAGMA table_info(cards)").all() as Array<{ name: string }>).map((c) => c.name);
-    for (const column of ["triage", "before", "pattern", "cto"]) if (!cardColumns.includes(column)) this.db.exec(`ALTER TABLE cards ADD COLUMN ${column} TEXT`);
+    for (const column of ["triage", "before", "pattern", "cto", "verify"]) if (!cardColumns.includes(column)) this.db.exec(`ALTER TABLE cards ADD COLUMN ${column} TEXT`);
     if (!cardColumns.includes("snoozed_until")) this.db.exec("ALTER TABLE cards ADD COLUMN snoozed_until INTEGER");
     if (!cardColumns.includes("report_state")) this.db.exec("ALTER TABLE cards ADD COLUMN report_state TEXT");
     if (!cardColumns.includes("reread_heads")) this.db.exec("ALTER TABLE cards ADD COLUMN reread_heads TEXT");
@@ -831,7 +831,16 @@ export class Db {
       .all(...projects, o.kind ?? null, o.kind ?? null, o.since ?? 0, o.limit ?? 100) as Row[]).map(card);
   }
 
-  /** The cards still pending, of one project: triage or the CTO reads each, or a restart left it there. */
+  /**
+   * The verifier's record written on a card, with its text rewritten when given (only while it is
+   * still pending: a card closed or opened meanwhile keeps its words). False when the card is gone.
+   */
+  setVerify(id: number, record: VerifyRecord, text?: { question: string; detail: string }): boolean {
+    if (!text) return Number(this.db.prepare("UPDATE cards SET verify = ? WHERE id = ?").run(JSON.stringify(record), id).changes) > 0;
+    return Number(this.db.prepare("UPDATE cards SET verify = ?, question = ?, detail = ? WHERE id = ? AND status = 'pending'").run(JSON.stringify(record), text.question, text.detail, id).changes) > 0;
+  }
+
+  /** The cards still pending, of one project: triage, the CTO or the verifier reads each, or a restart left it there. */
   pendingCards(project: string): Card[] {
     return (this.db.prepare("SELECT * FROM cards WHERE status = 'pending' AND project = ? ORDER BY id").all(project) as Row[]).map(card);
   }

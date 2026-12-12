@@ -221,7 +221,9 @@ export interface TriageSessionOptions {
   timeoutMs?: number;
   /** The turns the session gets; `TRIAGE_TURNS` without it. */
   maxTurns?: number;
-  /** Whose session it is, in its names and its folder: `triage` unless said (`cto`). */
+  /** The project's local stack, open to this session on ports of its own: only the verifier's (`src/core/verifier.ts`). */
+  localStack?: { ports: string };
+  /** Whose session it is, in its names and its folder: `triage` unless said (`cto`, `verify`). */
   label?: string;
   /** Runs a command; `exec` by default. */
   run_?: typeof exec;
@@ -296,6 +298,7 @@ export async function triageSession(o: TriageSessionOptions): Promise<TriageSess
         readOnly: true,
         closedDirs: o.closedDirs,
         ...(o.hosts?.length ? { hosts: o.hosts } : {}),
+        ...(o.localStack ? { localStack: o.localStack } : {}),
       },
       { maxTurns: o.maxTurns ?? TRIAGE_TURNS, comment: `${label} of ${o.run.id}` },
     );

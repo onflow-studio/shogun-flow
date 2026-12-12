@@ -195,6 +195,24 @@ export const ConfigSchema = z.object({
        * `.claude/commands/`, `.claude/agents/`, `.claude/hooks/`, `.codex/*.toml` and any hook script.
        */
       allowSetup: z.array(z.string().trim().min(1).max(200)).max(50).default([]),
+      /**
+       * The merge train (`src/core/train.ts`), off by default and only where auto-merge is on: reviewed
+       * pull requests are merged together on a branch of the daemon's own (`shogun/train-<n>`), the
+       * full checks run once on its pull request, and a green train merges them all in one merge.
+       * `max`: the most one train carries; `waitMinutes`: how long a train that is not full waits for
+       * more; `slow`: the checks the train owns, by name (`*` for any run of characters), which a
+       * pull request neither waits for nor is red on; `reruns`: how often a red train's failed checks
+       * are run again before it is split in two.
+       */
+      train: z
+        .object({
+          on: z.boolean().default(false),
+          max: z.number().int().min(1).max(20).default(5),
+          waitMinutes: z.number().min(0).max(120).default(3),
+          slow: z.array(z.string().trim().min(1).max(200)).max(50).default([]),
+          reruns: z.number().int().min(0).max(3).default(1),
+        })
+        .prefault({}),
     })
     .prefault({}),
   /** The tier table (`src/core/tiers.ts`): with one, an issue's tier picks each run's model and effort; without, `agent.model` does. */

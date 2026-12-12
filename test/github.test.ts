@@ -66,7 +66,7 @@ describe("GitHub as the code host", () => {
 
   it("reads a pull request with its head commit", async () => {
     const { t, calls } = host({ stdout: JSON.stringify(PR) });
-    expect(await t.pr(41)).toEqual({ number: 41, url: PR.url, state: "open", checks: "green", failed: [], mergedAt: null, branch: PR.headRefName, head: "1f3a9c0", headAt: Date.parse("2026-10-22T12:00:00Z"), mergeable: true, held: false, draft: false, files: ["src/health.ts"], commits: expect.any(Array) });
+    expect(await t.pr(41)).toEqual({ number: 41, url: PR.url, state: "open", checks: "green", failed: [], pending: [], mergedAt: null, branch: PR.headRefName, head: "1f3a9c0", headAt: Date.parse("2026-10-22T12:00:00Z"), mergeable: true, held: false, draft: false, files: ["src/health.ts"], commits: expect.any(Array) });
     expect(calls).toEqual([
       ["pr", "view", "41", "--json", "number,url,state,mergedAt,statusCheckRollup,headRefName,headRefOid,mergeable,isDraft,labels,files,changedFiles,commits"],
       ["run", "list", "--commit", "1f3a9c0", "--limit", "50", "--json", "status"],
@@ -141,6 +141,24 @@ describe("GitHub as the code host", () => {
     for (const stderr of ["dial tcp: network is unreachable", "TLS handshake timeout", "HTTP 503: Service Unavailable", "HTTP 403: rate limit exceeded"]) {
       await expect(host({ code: 1, stderr }).t.pr(41)).rejects.toThrow(stderr);
     }
+  });
+
+  it("names the checks that have not finished, apart from those that fail", async () => {
+    const state = await pr({ statusCheckRollup: [{ name: "lint", status: "COMPLETED", conclusion: "SUCCESS" }, { name: "E2E (1)", status: "QUEUED", conclusion: null }, { name: "E2E (2)", status: "COMPLETED", conclusion: "FAILURE" }, { context: "E2E (3)", state: "EXPECTED" }] });
+    expect(state).toMatchObject({ checks: "red", failed: ["E2E (2)"], pending: ["E2E (1)", "E2E (3)"] });
+  });
+
+  it("opens a merge train's pull request into the base it is given, in one call", async () => {
+    const { t, calls } = host({ stdout: "https://github.com/acme/widgets/pull/90\n" });
+    expect(await t.openPr({ branch: "shogun/train-3", base: "main", title: "Train 3: #41, #42", body: "- #41" })).toEqual({ number: 90, url: "https://github.com/acme/widgets/pull/90" });
+    expect(calls).toEqual([["pr", "create", "--head", "shogun/train-3", "--base", "main", "--title", "Train 3: #41, #42", "--body", "- #41"]]);
+    await expect(host({ stdout: "" }).t.openPr({ branch: "shogun/train-3", base: "main", title: "t", body: "b" })).rejects.toThrow("no pull request address");
+  });
+
+  it("closes a pull request with a comment saying where it went", async () => {
+    const { t, calls } = host({});
+    await t.closePr(41, "Merged with train 3 in #90.");
+    expect(calls).toEqual([["pr", "close", "41", "--comment", "Merged with train 3 in #90."]]);
   });
 
   it("merges only the commit it is given", async () => {

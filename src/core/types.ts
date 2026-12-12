@@ -50,6 +50,8 @@ export interface PrState {
   files: string[] | null;
   /** The names of its checks that fail; left out when the code host does not name them. */
   failed?: string[];
+  /** The names of its checks that have not finished; left out when the code host does not name them. */
+  pending?: string[];
   /** Its commits, oldest first, when the code host lists them (the last hundred at most). */
   commits?: PrCommit[];
 }
@@ -228,6 +230,10 @@ export interface CodeHost {
   deployJobs?(runId: number): Promise<DeployJob[]>;
   /** Starts a workflow run again (a failed deploy), or only its failed jobs; throws with the reason when the code host refuses. */
   rerunWorkflow?(runId: number, failedOnly?: boolean): Promise<void>;
+  /** Opens a pull request from a branch on the remote into `base` (a merge train's); throws with the reason when the code host refuses. Left out, no train runs. */
+  openPr?(o: { branch: string; base: string; title: string; body: string }): Promise<{ number: number; url: string }>;
+  /** Closes a pull request without merging it, with a comment saying why (one whose commits reached the base on a merge train). */
+  closePr?(pr: number, comment: string): Promise<void>;
 }
 
 /** Where a run happens. */
@@ -709,6 +715,42 @@ export interface Card {
   snoozed_until?: number | null;
   /** What the CTO made of it (`src/core/cto.ts`); null when the CTO never read it. */
   cto?: CtoRecord | null;
+  /** What the verifier made of the checks a merge left (`src/core/verifier.ts`); null when it never took the card. */
+  verify?: VerifyRecord | null;
+}
+
+/** One check a merge left, as the verifier classified it and the gate (`checkVerify`) let it stand. */
+export interface VerifiedCheck {
+  /** The check as the builder wrote it. */
+  check: string;
+  /** `done`: it ran and passed, with the evidence; `failed`: it ran and did not, with what was seen; `yours`: only a person can do it. */
+  status: "done" | "failed" | "yours";
+  /** The command it ran, for `done` and `failed`. */
+  command?: string;
+  /** The lines of its output that prove it. */
+  lines?: string[];
+  /** What it saw, for `failed`. */
+  saw?: string;
+  /** Why it is the owner's, for `yours`. */
+  why?: string;
+}
+
+/**
+ * The verifier's reading of a follow-up card, kept on it. `waiting`: in the project's line; `running`:
+ * its session is at work; `done`: every check passed and the card closed itself; `failed`: a check
+ * failed and the card went to the owner rewritten; `yours`: what is left is the owner's alone;
+ * `error`: the verifier itself failed and the card went to the owner as written (`why`).
+ */
+export interface VerifyRecord {
+  state: "waiting" | "running" | "done" | "failed" | "yours" | "error";
+  by: "verifier";
+  at: number;
+  /** The commit of the base branch the checks ran at. */
+  commit?: string | null;
+  checks?: VerifiedCheck[];
+  why?: string;
+  /** The session's tokens. */
+  tokens?: Usage;
 }
 
 /**

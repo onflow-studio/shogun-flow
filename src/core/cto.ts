@@ -7,6 +7,7 @@
 // for `CtoLine`, the machine's one-at-a-time line of sessions.
 import { BY_HAND, DONE_BY_HAND, GRANT, SKIP_SECRET } from "./grants.ts";
 import { hostOfChoice } from "./hosts.ts";
+import { leftForOwner } from "./outcome.ts";
 import { parseWait, workRef } from "./park.ts";
 import { parseReportAnswer } from "./report-answer.ts";
 import { normal } from "./rules.ts";
@@ -72,7 +73,7 @@ export interface CtoContext {
   ask: string[];
 }
 
-type Gated = Pick<Card, "kind" | "question" | "choices"> & Partial<Pick<Card, "before" | "pattern" | "cto" | "detail">>;
+type Gated = Pick<Card, "kind" | "question" | "choices"> & Partial<Pick<Card, "before" | "pattern" | "cto" | "detail" | "verify">>;
 
 /** Why a card already read is not read again; never worth a `cto.skipped` event. */
 export const READ_ONCE = "the CTO read this card once already";
@@ -83,7 +84,8 @@ const asked = (pattern: string | null | undefined, ask: string[]) => (pattern ? 
  * Why a card is the owner's alone, or null when the CTO may read it. Never: a kind off its list; a
  * stuck card that is not the project's own question on unqueued blockers or on the red base; a card
  * read once already; one offering a secret (`do it for me`, a choice with `secretNames`) or a host
- * to allow; a report whose pull request only waits for the merge; a pattern the owner wants asked
+ * to allow; the card a merge left for the owner, whatever the verifier made of it; a report whose
+ * pull request only waits for the merge; a pattern the owner wants asked
  * every time; a question that names a secret, production, money or deleting data.
  */
 export function decidable(card: Gated, ctx: CtoContext): { why: string; crosses: Crosses } | null {
@@ -97,6 +99,8 @@ export function decidable(card: Gated, ctx: CtoContext): { why: string; crosses:
   // A builder that named a secret it needs, whether or not the machine can grant one.
   if (/^\W*NEEDS SECRET:/m.test(`${card.detail ?? ""}\n${card.before?.detail ?? ""}`)) return no("a secret is the owner's to give", "secret");
   if (choices.some((c) => hostOfChoice(c.label))) return no("allowing a host is the owner's alone", "permissions");
+  // What a merge left for the owner, as written or as the verifier (`verifier.ts`) rewrote it: a check to make, never a decision of the CTO's.
+  if (card.verify || leftForOwner({ kind: card.kind, detail: card.detail ?? null, choices: card.choices, before: card.before ?? null })) return no("a check left after a merge is the owner's to make", "unsure");
   if (card.kind === "report" && (ctx.reviewed || !ctx.choices.some((c) => parseReportAnswer(c.label).includes("back")))) return no("the pull request only waits for the merge, which is the owner's", "merge");
   const every = asked(card.pattern, ctx.ask);
   if (every) return no(`the owner wants to be asked every time when ${every}`, "unsure");

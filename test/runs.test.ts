@@ -2691,7 +2691,7 @@ describe("auto-merge", () => {
 
   it("is off by default: a reviewed, green pull request is handed over", async () => {
     merge = ConfigSchema.parse({}).merge;
-    expect(merge).toEqual({ auto: false, method: "squash", allowSetup: [] });
+    expect(merge).toEqual({ auto: false, method: "squash", allowSetup: [], train: { on: false, max: 5, waitMinutes: 3, slow: [], reruns: 1 } });
     const run = await reviewed();
     expect(merges()).toEqual([]);
     expect(tracker.log).toEqual(["claim 7", "handOver 7 41"]);
@@ -3091,6 +3091,160 @@ describe("auto-merge", () => {
     const cards = db.openCards();
     expect(cards).toHaveLength(1);
     expect(cards[0]!.question).toContain("merging it failed: the base branch requires an approving review");
+  });
+});
+
+describe("the merge train", () => {
+  const say = async (run: Run, message: string) => runs.onHook(run.id, "Stop", { last_assistant_message: message });
+  const summary = (id: string, type: string) => db.runEvents(id).find((e) => e.type === type)?.summary;
+  /** A builder's pull request read and passed by the reviewer; the reviewer's run, which holds its place in line. */
+  const passed = async (issue: Issue, pr: number) => {
+    const builder = await runs.start(issue, "dispatcher");
+    await say(builder, `READY PR ${pr}`);
+    const reviewer = db.liveRuns().find((r) => r.role === "reviewer" && r.pr === pr)!;
+    await say(reviewer, "REVIEW OK");
+    return reviewer;
+  };
+  /** What the code host says of one pull request, over what it says of all. */
+  let over: Map<number, Partial<PrState>>;
+  let built: string[];
+  const trainEvents = () => ["train.formed", "train.green", "train.merged", "train.red", "train.split", "train.left"].filter((type) => db.eventsOfType("acme/widgets", type, 0).length > 0);
+
+  beforeEach(() => {
+    review = true;
+    merge = { auto: true, method: "squash", train: { on: true, slow: ["E2E (*)"], reruns: 0 } } as typeof merge;
+    over = new Map();
+    built = [];
+    const pr = tracker.pr;
+    tracker.pr = async (n) => {
+      const state = await pr(n);
+      return state && { ...state, pending: [], ...over.get(n) };
+    };
+    // The train's pull request is #44; merging it takes each rider's commits into the base.
+    Object.assign(tracker, { openPr: async (o: { branch: string }) => (tracker.log.push(`open ${o.branch}`), { number: 44, url: "https://github.com/acme/widgets/pull/44" }) });
+    const mergeOne = tracker.merge;
+    tracker.merge = async (n, method, head) => {
+      await mergeOne(n, method, head);
+      if (n === 44) for (const rider of [41, 42]) tracker.mergedPrs.add(rider);
+    };
+    deps.yard = {
+      build: async (o) => (built.push(`${o.branch}: ${o.riders.map((r) => `${r.pr}@${r.branch}`).join(", ")}`), { head: tracker.head, base: "ba5e000", taken: o.riders.map((r) => r.pr), left: [] }),
+      drop: async (branch) => void built.push(`drop ${branch}`),
+      branches: async () => [],
+      clean: async () => {},
+    };
+  });
+
+  it("merges nothing alone: reviewed pull requests ride one train, checked once, and merge with it in order", async () => {
+    const first = await passed(ISSUE, 41);
+    expect(tracker.log.filter((l) => l.startsWith("merge "))).toEqual([]);
+    expect(db.getRun(first.id)!.status).toBe("checking");
+    expect(summary(first.id, "merge.wait")).toBe("pull request #41 waits to merge: waits for the next train");
+    const second = await passed(OTHER, 42);
+    await runs.monitor();
+    expect(built).toEqual(["shogun/train-1: 41@shogun/7-add-a-health-endpoint, 42@shogun/8-add-a-version-endpoint"]);
+    expect(tracker.log).toContain("open shogun/train-1");
+    over.set(44, { checks: "pending" });
+    await runs.monitor();
+    expect(runs.mergeLineView().map((x) => [x.pr, x.text])).toEqual([
+      [41, "on train 1 with #42: the full checks run once for all (#44)"],
+      [42, "on train 1 with #41: the full checks run once for all (#44)"],
+    ]);
+    expect(summary(second.id, "merge.wait")).toBe("pull request #42 waits to merge: on train 1 with #41: the full checks run once for all (#44)");
+    expect(tracker.log.filter((l) => l.startsWith("merge "))).toEqual([]);
+    over.set(44, { checks: "green" });
+    await runs.monitor();
+    // One merge, the train's own, with a merge commit; each rider is finished as any merge, its issue done.
+    expect(tracker.log.filter((l) => l.startsWith("merge "))).toEqual(["merge 44 merge 1f3a9c0"]);
+    expect(tracker.log.filter((l) => l.startsWith("merged "))).toEqual(["merged 7 41", "merged 8 42"]);
+    for (const r of [first, second]) expect(db.getRun(r.id)).toMatchObject({ status: "done", outcome: "ready" });
+    expect(db.getRun(first.id)!.merged_at).toBeTypeOf("number");
+    expect(summary(first.id, "pr.merged")).toBe("pull request #41 merged (merge): reviewed, nothing must change; on train 1, merged as pull request #44 after the full checks passed once for the train, green, no conflicts");
+    expect(trainEvents()).toEqual(["train.formed", "train.green", "train.merged"]);
+    expect(built.at(-1)).toBe("drop shogun/train-1");
+    expect(db.openCards()).toEqual([]);
+  });
+
+  it("does not wait for the slow checks the train owns, nor send a pull request red only on them to a ci-fixer", async () => {
+    tracker.checks = "red";
+    tracker.failed = ["E2E (3)"];
+    const builder = await runs.start(ISSUE, "dispatcher");
+    await say(builder, "READY PR 41");
+    expect(db.liveRuns().map((r) => r.role)).toEqual(["reviewer"]);
+    // A fast check that fails is the pull request's own, as without a train.
+    tracker.failed = ["E2E (3)", "lint"];
+    const other = await runs.start(OTHER, "dispatcher");
+    await say(other, "READY PR 42");
+    expect(db.liveRuns().filter((r) => r.pr === 42).map((r) => r.role)).toEqual(["ci-fixer"]);
+  });
+
+  it("keeps what auto-merge keeps for the owner off the train", async () => {
+    tracker.files = [".github/workflows/ci.yml"];
+    const reviewer = await passed(ISSUE, 41);
+    expect(db.getRun(reviewer.id)).toMatchObject({ status: "done", outcome: "ready", merged_at: null });
+    await runs.monitor();
+    expect(built).toEqual([]);
+    expect(db.openCards().map((c) => c.kind)).toEqual(["report"]);
+  });
+
+  it("takes a rider the hold label lands on off its train, which is formed again without it", async () => {
+    const first = await passed(ISSUE, 41);
+    await passed(OTHER, 42);
+    await runs.monitor();
+    over.set(44, { checks: "pending" });
+    over.set(41, { held: true });
+    await runs.monitor();
+    expect(db.getRun(first.id)).toMatchObject({ status: "done", outcome: "ready", merged_at: null });
+    expect(built).toEqual(["shogun/train-1: 41@shogun/7-add-a-health-endpoint, 42@shogun/8-add-a-version-endpoint", "drop shogun/train-1", "shogun/train-2: 42@shogun/8-add-a-version-endpoint"]);
+  });
+
+  it("sends a pull request that is red alone on a train to a ci-fixer, told where it failed, and to the owner the second time", async () => {
+    const reviewer = await passed(ISSUE, 41);
+    await runs.monitor();
+    over.set(44, { checks: "red", failed: ["E2E (2)"] });
+    await runs.monitor();
+    expect(db.getRun(reviewer.id)).toMatchObject({ status: "done", outcome: "ok" });
+    expect(summary(reviewer.id, "train.blamed")).toBe("pull request #41 alone on train 1 (pull request #44) fails E2E (2)");
+    const fixer = db.liveRuns().find((r) => r.role === "ci-fixer")!;
+    expect(fixer).toMatchObject({ pr: 41, issue: "7" });
+    expect(runs.promptOf(fixer.id)).toContain("gh pr checks 44");
+    expect(tracker.log.filter((l) => l.startsWith("merge "))).toEqual([]);
+    // Fixed, read again, on the next train: red alone again, it is the owner's.
+    over.delete(44);
+    await say(fixer, "READY PR 41");
+    const again = db.liveRuns().find((r) => r.role === "reviewer" && r.pr === 41)!;
+    await say(again, "REVIEW OK");
+    await runs.monitor();
+    expect(built.at(-1)).toBe("shogun/train-2: 41@shogun/7-add-a-health-endpoint");
+    over.set(44, { checks: "red", failed: ["E2E (2)"] });
+    await runs.monitor();
+    expect(db.liveRuns().filter((r) => r.role === "ci-fixer")).toEqual([]);
+    expect(db.openCards().map((c) => c.question)).toEqual(["#7 Add a health endpoint: pull request #41 is ready, reviewed, nothing must change; not merged on its own: alone on a train it fails E2E (2) a second time (pull request #44)"]);
+  });
+
+  it("asks the owner once when a train cannot be merged, and merges one at a time on their word", async () => {
+    const reviewer = await passed(ISSUE, 41);
+    await runs.monitor();
+    over.set(44, { checks: "green" });
+    tracker.refuses = "gh pr merge: merge commits are not allowed on this repository";
+    await runs.monitor();
+    await runs.monitor();
+    const cards = db.openCards();
+    expect(cards.map((c) => [c.kind, c.run_id, c.question.split("\n")[0]])).toEqual([["stuck", null, "train 1 (#41) is stopped"]]);
+    expect(cards[0]!.choices.map((c) => c.label)).toEqual(["try again", "merge them one at a time"]);
+    tracker.refuses = null;
+    await runs.answer(cards[0]!.id, { option: 1 }, "owner");
+    expect(db.openCards()).toEqual([]);
+    await runs.monitor();
+    expect(tracker.log.filter((l) => l.startsWith("merge "))).toEqual(["merge 41 squash 1f3a9c0"]);
+    expect(db.getRun(reviewer.id)!.merged_at).toBeTypeOf("number");
+  });
+
+  it("is off without the switch: the merge line merges as before", async () => {
+    merge = { auto: true, method: "squash" };
+    await passed(ISSUE, 41);
+    expect(tracker.log.filter((l) => l.startsWith("merge "))).toEqual(["merge 41 squash 1f3a9c0"]);
+    expect(built).toEqual([]);
   });
 });
 

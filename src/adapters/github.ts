@@ -52,6 +52,12 @@ export function doneNames(items: RollupItem[]): string[] {
   return [...new Set(items.filter(done).map((i) => i.name ?? i.context ?? "").filter(Boolean))];
 }
 
+/** The names of the checks that have not finished, each once. */
+export function pendingNames(items: RollupItem[]): string[] {
+  const waits = (i: RollupItem) => !isRed(i) && ((i.status !== undefined && i.status !== "COMPLETED") || i.state === "PENDING" || i.state === "EXPECTED");
+  return [...new Set(items.filter(waits).map((i) => i.name ?? i.context ?? "").filter(Boolean))];
+}
+
 /** The names of the checks that fail, each once. */
 export function failedNames(items: RollupItem[]): string[] {
   return [...new Set(items.filter(isRed).map((i) => i.name ?? i.context ?? "").filter(Boolean))];
@@ -577,6 +583,7 @@ export class GithubCodeHost extends Gh implements CodeHost {
       state: pr.state === "MERGED" ? "merged" : pr.state === "CLOSED" ? "closed" : "open",
       checks,
       failed: failedNames(pr.statusCheckRollup ?? []),
+      pending: pendingNames(pr.statusCheckRollup ?? []),
       mergedAt: pr.mergedAt ? Date.parse(pr.mergedAt) : null,
       branch: pr.headRefName,
       head: pr.headRefOid,
@@ -723,6 +730,18 @@ export class GithubCodeHost extends Gh implements CodeHost {
     const made = out.data?.revertPullRequest?.revertPullRequest;
     if (!made) throw new Error(`gh api graphql: GitHub did not open a revert of #${pr}`);
     return { number: made.number, url: made.url, branch: made.headRefName };
+  }
+
+  /** A merge train's pull request: from a branch the daemon pushed, into the base branch. One call. */
+  async openPr(o: { branch: string; base: string; title: string; body: string }): Promise<{ number: number; url: string }> {
+    const out = await this.wrote(["pr", "create", "--head", o.branch, "--base", o.base, "--title", o.title, "--body", o.body]);
+    const made = /https?:\/\/\S+\/pull\/(\d+)/.exec(out);
+    if (!made) throw new Error("gh pr create: no pull request address in its answer");
+    return { number: Number(made[1]), url: made[0] };
+  }
+
+  async closePr(pr: number, comment: string): Promise<void> {
+    await this.wrote(["pr", "close", String(pr), "--comment", comment]);
   }
 
   /** Checks on recent pull requests, a PR workflow, or required checks on the base branch. */
