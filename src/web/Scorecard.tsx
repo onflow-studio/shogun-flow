@@ -27,6 +27,8 @@ export function Spark({ row, days }: { row: ScoreRow; days: number[] }) {
 export function ScoreTable({ score }: { score: Score }) {
   const groups = [...new Set(score.rows.map((r) => r.group))];
   return (
+    // Narrower than its columns can go (under about 340px) the table scrolls in its own pane, never the page.
+    <div className="overflow-x-auto">
     <table className="w-full border-collapse text-12" data-scorecard>
       <thead>
         <tr className="text-11 text-muted">
@@ -54,6 +56,7 @@ export function ScoreTable({ score }: { score: Score }) {
         </tbody>
       ))}
     </table>
+    </div>
   );
 }
 
