@@ -154,6 +154,49 @@ describe("the board's stream", () => {
     expect(source.closed).toBe(true);
     expect(vi.getTimerCount()).toBe(0);
   });
+
+  it("is not offline for one slow answer while the daemon answers the rest, and asks for it again", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("EventSource", FakeSource);
+    const asked: string[] = [];
+    let slow = true;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((path: string, init?: { signal?: AbortSignal }) => {
+        asked.push(path);
+        // The overview hangs until the board gives up on it; everything else answers at once.
+        if (path === "/api/overview" && slow) return new Promise((_, no) => init?.signal?.addEventListener("abort", () => no(init.signal!.reason)));
+        return Promise.resolve(json(path === "/api/projects" ? { build: null, projects: [state] } : path === "/api/overview" ? { projects: [], cards: [], runs: [] } : state));
+      }),
+    );
+    const Board = () => {
+      const { offline, state: s, overview } = useBoard(null);
+      return h("p", null, `${offline ? "offline" : "there"} ${s ? "state" : "no state"} ${overview ? "overview" : "no overview"}`);
+    };
+    await mount(h(Board));
+    act(() => FakeSource.last!.emit());
+    await tick(15_100);
+    expect(document.body.textContent).toBe("there state no overview");
+    // The read that came back short is asked again on its own, and the overview shows once it answers.
+    slow = false;
+    await tick(2_100);
+    expect(asked.filter((p) => p === "/api/overview").length).toBe(2);
+    expect(document.body.textContent).toBe("there state overview");
+
+    unmount();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("says the daemon is not answering when nothing answers", async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal("EventSource", FakeSource);
+    vi.stubGlobal("fetch", vi.fn(() => Promise.reject(new TypeError("Failed to fetch"))));
+    const Board = () => h("p", null, useBoard(null).offline ? "offline" : "there");
+    await mount(h(Board));
+    act(() => FakeSource.last!.emit());
+    await tick(0);
+    expect(document.body.textContent).toBe("offline");
+  });
 });
 
 describe("the clock", () => {

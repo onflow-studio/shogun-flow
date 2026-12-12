@@ -12,6 +12,7 @@ import type { Heartbeat } from "./heartbeat.ts";
 import { slugHash } from "../hues.ts";
 import { NOT_ALLOWED } from "../remote.ts";
 import { useAnswered } from "./answering.ts";
+import { reads } from "./reads.ts";
 import type { Card, Deploy, EventRow, FinishedRun, HrMessage, MergedPr, Run, TokenStats, TouchStats, Usage } from "../core/types.ts";
 
 export type { Card, Deploy, EventRow, FinishedRun, HrMessage, LineItem, MergedPr, MergeItem, Mode, Run, TokenStats, TouchStats, Usage };
@@ -547,7 +548,8 @@ export function useBoard(wanted: string | null): { state: State | null; overview
   const moving = useRef<string[] | null>(null);
   useEffect(() => {
     let alive = true;
-    const once = async () => {
+    /** One read of the board; true when everything arrived. */
+    const once = async (): Promise<boolean> => {
       try {
         const list = await get<{ build: string | null; projects: Array<{ project: string; hue: number }> }>("/api/projects");
         // The first build seen is this page's own; vite's dev server is never the built board.
@@ -560,46 +562,50 @@ export function useBoard(wanted: string | null): { state: State | null; overview
         const asked = want.current;
         current = asked && served.includes(asked) ? asked : served.includes(current ?? "") ? current : (served[0] ?? null);
         names = served;
-        if (!alive) return;
+        if (!alive) return true;
         setLocked(false);
         setEmpty(!current);
         setOffline(false);
         setProjects(served);
-        if (!current) return setState(null);
-        const [s, o] = await Promise.all([get<State>(scoped("/state")), get<Overview>("/api/overview")]);
-        if (!alive || s.project !== current) return;
-        setState(s);
-        setOverview(o && moving.current ? { ...o, projects: inOrder(o.projects, moving.current, (r) => r.project) } : o);
-        setTick((t) => t + 1);
+        if (!current) {
+          setState(null);
+          return true;
+        }
+        // The daemon answered the list a moment ago, so it is there: a read it is slow on keeps what the board shows
+        // and is asked again (`reads`), never "the daemon is not answering". What did arrive is shown.
+        const [s, o] = await Promise.allSettled([get<State>(scoped("/state")), get<Overview>("/api/overview")]);
+        if (!alive) return true;
+        const refused = [s, o].some((r) => r.status === "rejected" && (r.reason as Error).message === NOT_ALLOWED);
+        if (refused) setLocked(true);
+        if (s.status === "fulfilled" && s.value.project !== current) return true;
+        if (s.status === "fulfilled") setState(s.value);
+        if (o.status === "fulfilled") setOverview(moving.current ? { ...o.value, projects: inOrder(o.value.projects, moving.current, (r) => r.project) } : o.value);
+        if (s.status === "fulfilled" || o.status === "fulfilled") setTick((t) => t + 1);
+        return refused || (s.status === "fulfilled" && o.status === "fulfilled");
       } catch (e) {
-        if (!alive) return;
-        if ((e as Error).message === NOT_ALLOWED) setLocked(true);
-        else setOffline(true);
+        if (!alive) return true;
+        if ((e as Error).message === NOT_ALLOWED) {
+          setLocked(true);
+          return true;
+        }
+        setOffline(true);
+        return false;
       }
     };
-    // A burst of changes reads the board once more after the read in flight, never once per change.
-    let running: Promise<void> | null = null;
-    let again = false;
-    const load = (): Promise<void> => {
-      if (running) {
-        again = true;
-        return running;
-      }
-      running = (async () => {
-        do {
-          again = false;
-          await once();
-        } while (again && alive);
-      })().finally(() => (running = null));
-      return running;
-    };
+    // A burst of changes reads the board once more after the read in flight, never once per change (`reads`).
+    const board = reads(once);
+    const load = board.load;
     reload.current = load;
-    // The machine's figures and Home's sentence move without an event: the overview is asked again every 30 s.
+    // The machine's figures and Home's sentence move without an event: the overview is asked again every 30 s,
+    // but never beside a read already out, the board's or the last tick's.
+    let ticking = false;
     const timer = setInterval(() => {
-      if (names.length)
-        get<Overview>("/api/overview")
-          .then((o) => alive && setOverview(o))
-          .catch(() => {});
+      if (!names.length || ticking || board.busy()) return;
+      ticking = true;
+      get<Overview>("/api/overview")
+        .then((o) => alive && setOverview(o))
+        .catch(() => {})
+        .finally(() => (ticking = false));
     }, 30_000);
     // The browser retries a dropped stream on its own, but gives up on one the daemon refused: open it again then.
     let source: EventSource;
@@ -620,6 +626,7 @@ export function useBoard(wanted: string | null): { state: State | null; overview
     }, 5_000);
     return () => {
       alive = false;
+      board.stop();
       clearInterval(timer);
       clearInterval(retry);
       source.close();

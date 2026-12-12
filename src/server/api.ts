@@ -530,7 +530,8 @@ export function makeApi(d: ApiDeps): Hono {
     const projects = d.projects();
     const hue = huesOf();
     const team = teamsOf();
-    const tokens = new Map(projects.map((p) => [p.project, db.tokensSince(today, p.project)]));
+    const spent = db.tokensSinceBy(today);
+    const tokens = new Map(projects.map((p) => [p.project, spent.get(p.project) ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }]));
     const homes = new Map(projects.map((p) => [p.project, homeOf(p, now)]));
     const pipelines = new Map(projects.map((p) => [p.project, projectPipeline(homes.get(p.project)!)]));
     const pulses: PulseInput[] = projects.map((p) => {
@@ -593,8 +594,9 @@ export function makeApi(d: ApiDeps): Hono {
     const sentence = homeSentence(pulses, now);
     // Today's tokens over the served projects, as the overview adds them up.
     const tokens = { fresh: 0, cached: 0 };
+    const spent = db.tokensSinceBy(today);
     for (const p of projects) {
-      const u = db.tokensSince(today, p.project);
+      const u = spent.get(p.project) ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
       tokens.fresh += u.input + u.output;
       tokens.cached += u.cacheRead + u.cacheWrite;
     }
@@ -1030,7 +1032,7 @@ export function makeApi(d: ApiDeps): Hono {
   const homeOf = (p: Served, now: number) => {
     const { live, cards, handed, mode, view } = pipelineOf(p, now);
     const { redSince, baseRed } = redOf(handed, live);
-    const ended = db.recentRuns(1, p.project)[0]?.ended_at ?? null;
+    const ended = db.lastEnded(p.project);
     const times = [...live.map((r) => r.started_at), ...(ended == null ? [] : [ended])];
     const codeHostWait = new Map(live.filter((r) => r.status === "checking").flatMap((r) => {
       const e = db.latestEvent(r.id, ["checks.wait"]);
