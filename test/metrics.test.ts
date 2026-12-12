@@ -35,7 +35,9 @@ describe("the machine's samples", () => {
 
   it("are made from what the daemon knows, with the machine's reading when there is one and headroom kept between 0 and 1", () => {
     const s = sampleOf({ ts: T0, agents: 2, merges: 1, opened: 3, answered: 2, machine: { loadPerCore: 0.8, freeMemory: 0.4 }, headroom: { main: 1.4, spare: -1 } });
-    expect(s).toEqual({ ts: T0, agents: 2, merges: 1, opened: 3, answered: 2, load: 0.8, cpu: null, memory: 0.4, headroom: { main: 1, spare: 0 } });
+    expect(s).toEqual({ ts: T0, agents: 2, merges: 1, opened: 3, answered: 2, load: 0.8, cpu: null, memory: 0.4, headroom: { main: 1, spare: 0 }, projects: null });
+    // The places each project holds are kept beside the machine's count, and read back as written.
+    expect(sampleOf({ ts: T0, agents: 3, merges: 0, opened: 0, answered: 0, machine: null, headroom: {}, projects: { "acme/widgets": 2, "acme/gadgets": NaN } }).projects).toEqual({ "acme/widgets": 2, "acme/gadgets": 0 });
     expect(sampleOf({ ts: T0, agents: NaN, merges: 0, opened: 0, answered: 0, machine: null, headroom: {} })).toMatchObject({ agents: 0, load: 0, memory: 0 });
   });
 
@@ -66,7 +68,9 @@ describe("the machine's samples", () => {
     const out = db.metrics(T0, T0 + 10 * MIN, 5);
     expect(out.length).toBeLessThanOrEqual(5);
     expect(out.at(-1)).toMatchObject({ agents: 90, headroom: {} });
-    expect(db.metrics(T0, T0 + 10 * MIN)[0]).toMatchObject({ agents: 0, headroom: { main: 0.5 } });
+    expect(db.metrics(T0, T0 + 10 * MIN)[0]).toMatchObject({ agents: 0, headroom: { main: 0.5 }, projects: null });
+    db.sample({ ...sample(T0 + 9 * MIN, { agents: 3 }), projects: { "acme/widgets": 2 } });
+    expect(db.metrics(T0, T0 + 10 * MIN).at(-1)).toMatchObject({ agents: 3, projects: { "acme/widgets": 2 } });
     // The sweep: a week-old sample goes, a newer one stays.
     db.sample(sample(T0 - KEEP_METRICS_MS - MIN));
     expect(db.pruneMetrics(T0 + 10 * MIN - KEEP_METRICS_MS)).toBe(1);

@@ -684,13 +684,15 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
     log.error(`monitor: ${project}`, e);
   };
 
-  /** A sample at `now`: the live runs over every served project, the hour's merges and cards, the gauge's last reading, each account's headroom. */
+  /** A sample at `now`: the live runs over every served project, the places each project holds, the hour's merges and cards, the gauge's last reading, each account's headroom. */
   const sample = (now: number): void => {
     const projects = [...served.values()].map((p) => p.project);
     const agents = projects.reduce((n, p) => n + db.liveRuns(p).filter((r) => r.status !== "waiting" && r.status !== "idle").length, 0);
     const counts = db.countsSince(now - 3_600_000, now);
     const headroom = Object.fromEntries(home().accounts.map((a) => [a.name, headroomOf(readUsage(db.setting(usageKey(a.name))), now)]));
-    db.sample(sampleOf({ ts: now, agents, ...counts, machine: gauge.last(), headroom }));
+    // The places each project holds under its own cap, counted as dispatch counts them (`holds`).
+    const own = Object.fromEntries([...served.values()].map((p) => [p.project, holds(p)]));
+    db.sample(sampleOf({ ts: now, agents, ...counts, machine: gauge.last(), headroom, projects: own }));
     // Each account's windows and live runs as they stand: the burn one run spends per hour is read from them (`observedBurn`).
     for (const a of home().accounts) {
       const { usage, live, samples } = accountState(a.name);
@@ -760,7 +762,7 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
     });
     db.setSetting(DIGEST_AT_SETTING, String(now));
     // The day's score at the digest's foot: what reached the owner, what did not, what merged (`scoreLines`).
-    const score = digest ? scoreLines(scorecardOf(db, { projects: names, cap: home().maxAgents, now })).map((text) => ({ text })) : [];
+    const score = digest ? scoreLines(scorecardOf(db, { projects: names, cap: home().maxAgents, caps: projects.map((p) => ({ project: p.project, cap: p.config.dispatch.maxAgents })), now })).map((text) => ({ text })) : [];
     if (digest) await send("digest", [...digest.lines, ...score, ...decided]);
     else if (decided.length) await send("cto.digest", decided);
   };

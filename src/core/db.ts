@@ -52,7 +52,7 @@ CREATE TABLE IF NOT EXISTS shipped (
 );
 CREATE TABLE IF NOT EXISTS metrics (
   ts INTEGER PRIMARY KEY, agents INTEGER NOT NULL, merges INTEGER NOT NULL, opened INTEGER NOT NULL, answered INTEGER NOT NULL,
-  load REAL NOT NULL, memory REAL NOT NULL, headroom TEXT NOT NULL DEFAULT '{}', cpu REAL
+  load REAL NOT NULL, memory REAL NOT NULL, headroom TEXT NOT NULL DEFAULT '{}', cpu REAL, projects TEXT
 );
 CREATE TABLE IF NOT EXISTS account_usage (
   account TEXT NOT NULL, at INTEGER NOT NULL, five_hour REAL, seven_day REAL,
@@ -120,6 +120,8 @@ export class Db {
     // The CPU's busy share beside the load average: null on the samples from before it was measured.
     const metricColumns = (this.db.prepare("PRAGMA table_info(metrics)").all() as Array<{ name: string }>).map((c) => c.name);
     if (!metricColumns.includes("cpu")) this.db.exec("ALTER TABLE metrics ADD COLUMN cpu REAL");
+    // The places each project held beside the machine's count: null on the samples from before they were kept.
+    if (!metricColumns.includes("projects")) this.db.exec("ALTER TABLE metrics ADD COLUMN projects TEXT");
   }
 
   /**
@@ -471,14 +473,14 @@ export class Db {
   /** Keeps one sample; a second at the same instant replaces it. */
   sample(s: Sample): void {
     this.db
-      .prepare("INSERT OR REPLACE INTO metrics (ts, agents, merges, opened, answered, load, cpu, memory, headroom) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
-      .run(s.ts, s.agents, s.merges, s.opened, s.answered, s.load, s.cpu ?? null, s.memory, JSON.stringify(s.headroom));
+      .prepare("INSERT OR REPLACE INTO metrics (ts, agents, merges, opened, answered, load, cpu, memory, headroom, projects) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+      .run(s.ts, s.agents, s.merges, s.opened, s.answered, s.load, s.cpu ?? null, s.memory, JSON.stringify(s.headroom), s.projects ? JSON.stringify(s.projects) : null);
   }
 
   /** The samples between `since` and `until`, thinned to `points` at most, oldest first. */
   metrics(since: number, until: number, points?: number): Sample[] {
-    const rows = this.db.prepare("SELECT * FROM metrics WHERE ts >= ? AND ts <= ? ORDER BY ts").all(since, until) as Array<Row & { headroom: string }>;
-    const samples = rows.map((r) => ({ ts: Number(r.ts), agents: Number(r.agents), merges: Number(r.merges), opened: Number(r.opened), answered: Number(r.answered), load: Number(r.load), cpu: r.cpu == null ? null : Number(r.cpu), memory: Number(r.memory), headroom: JSON.parse(r.headroom || "{}") as Record<string, number> }));
+    const rows = this.db.prepare("SELECT * FROM metrics WHERE ts >= ? AND ts <= ? ORDER BY ts").all(since, until) as Array<Row & { headroom: string; projects: string | null }>;
+    const samples = rows.map((r) => ({ ts: Number(r.ts), agents: Number(r.agents), merges: Number(r.merges), opened: Number(r.opened), answered: Number(r.answered), load: Number(r.load), cpu: r.cpu == null ? null : Number(r.cpu), memory: Number(r.memory), headroom: JSON.parse(r.headroom || "{}") as Record<string, number>, projects: r.projects ? (JSON.parse(r.projects) as Record<string, number>) : null }));
     return thin(samples, since, until, points);
   }
 
