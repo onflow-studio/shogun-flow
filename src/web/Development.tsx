@@ -3,6 +3,7 @@ import { get, issueRef, link, type PipelineView, post, type Run, scoped, type St
 import { StuckFix } from "./Home.tsx";
 import { FirstIssue } from "./Issues.tsx";
 import { queueRows } from "./queue.ts";
+import { MACHINE_LIMITS } from "../core/dispatcher.ts";
 import { RunPanel } from "./RunPanel.tsx";
 import { Explain } from "./Explain.tsx";
 import { Ago, Button, Empty, Live, PanelEdge, RoleSquare, roleHue, runOrb, Section, StatusDot, statusLabel, Ticks, usePanelWidth } from "./ui.tsx";
@@ -75,7 +76,9 @@ export function Development({ state, openId, tick, roleIndex, onError }: { state
   const plan = state.plan;
   const dry = state.mode === "dry";
   const { machine } = state;
-  const busyLoad = machine.loadPerCore > machine.limits.maxLoadPerCore;
+  const maxCpuBusy = machine.limits.maxCpuBusy ?? MACHINE_LIMITS.maxCpuBusy;
+  const cpu = machine.cpuBusy ?? null;
+  const busyLoad = cpu === null ? machine.loadPerCore > machine.limits.maxLoadPerCore : cpu > maxCpuBusy;
   const busyMemory = machine.freeMemory < machine.limits.minFreeMemory;
   const [pipeline, setPipeline] = useState<PipelineView | null>(null);
   const [fixed, setFixed] = useState(0);
@@ -90,7 +93,7 @@ export function Development({ state, openId, tick, roleIndex, onError }: { state
   return (
     <div className="flex h-full min-h-0">
       <div className={`min-w-0 flex-1 overflow-auto ${openId ? "max-lg:hidden" : ""}`}>
-        <Section title={`working · ${state.runs.length} of ${state.settings.maxAgents}`}>
+        <Section title={`working · ${state.runs.length - (state.waiting ?? 0)} of ${state.settings.maxAgents}${state.waiting ? `, ${state.waiting} waiting for you` : ""}`}>
           {state.runs.length ? state.runs.map((r) => <LiveRow key={r.id} run={r} open={r.id === openId} compact={!!openId} roleIndex={roleIndex(r.role)} onError={onError} />) : <Empty title="nothing running" hint={dry ? "the project is off: switch it to live to start the queue" : queued.length ? `label an issue \`${state.settings.readyLabel}\` to start one` : <QueueHint readyLabel={state.settings.readyLabel} />} docs="what-it-does" />}
         </Section>
 
@@ -98,8 +101,8 @@ export function Development({ state, openId, tick, roleIndex, onError }: { state
           title={`queue · label ${state.settings.readyLabel}`}
           right={
             <div className="flex items-center gap-3">
-              <span className="flex-none text-11 text-muted" title={`new starts are held above ${machine.limits.maxLoadPerCore} load per core or below ${Math.round(machine.limits.minFreeMemory * 100)}% memory free`}>
-                <span className={busyLoad ? "text-warning" : ""}>load {machine.loadPerCore.toFixed(1)} per core</span>
+              <span className="flex-none text-11 text-muted" title={`new starts are held above ${cpu === null ? `${machine.limits.maxLoadPerCore} load per core` : `${Math.round(maxCpuBusy * 100)}% of the CPU in use`} or below ${Math.round(machine.limits.minFreeMemory * 100)}% memory free`}>
+                <span className={busyLoad ? "text-warning" : ""}>{cpu === null ? `load ${machine.loadPerCore.toFixed(1)} per core` : `CPU ${Math.round(cpu * 100)}% busy`}</span>
                 {" · "}
                 <span className={busyMemory ? "text-warning" : ""}>{Math.round(machine.freeMemory * 100)}% memory free</span>
               </span>

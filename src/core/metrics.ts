@@ -25,6 +25,8 @@ export interface Sample {
   answered: number;
   /** The 1-minute load average per core. */
   load: number;
+  /** The share of the CPU in use over the minute before `ts`, 0 to 1; null where it was not measured (a sample from before it was, or a platform without CPU times). */
+  cpu?: number | null;
   /** Free memory as a share of the total, 0 to 1. */
   memory: number;
   /** Each account's headroom, 0 to 1, by name; empty without a pool. */
@@ -66,7 +68,7 @@ export function sampleOf(at: {
   merges: number;
   opened: number;
   answered: number;
-  machine: { loadPerCore: number; freeMemory: number } | null;
+  machine: { loadPerCore: number; cpuBusy?: number | null; freeMemory: number } | null;
   headroom: Record<string, number>;
 }): Sample {
   const num = (n: number) => (Number.isFinite(n) ? n : 0);
@@ -77,6 +79,7 @@ export function sampleOf(at: {
     opened: num(at.opened),
     answered: num(at.answered),
     load: num(at.machine?.loadPerCore ?? 0),
+    cpu: at.machine?.cpuBusy != null && Number.isFinite(at.machine.cpuBusy) ? at.machine.cpuBusy : null,
     memory: num(at.machine?.freeMemory ?? 0),
     headroom: Object.fromEntries(Object.entries(at.headroom).map(([k, v]) => [k, Math.min(1, Math.max(0, num(v)))])),
   };

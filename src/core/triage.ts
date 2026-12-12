@@ -13,7 +13,7 @@ import { hostOfChoice } from "./hosts.ts";
 import { issueRef } from "./outcome.ts";
 import { workRef } from "./park.ts";
 import type { Role } from "./roles.ts";
-import { LIVE, type Agent, type Card, type CardKind, type Choice, type EventRow, type Permissions, type PrState, type Run, type TriageVerdict } from "./types.ts";
+import { LIVE, type Agent, type Card, type CardKind, type Choice, type EventRow, type Permissions, type PrState, type Run, type TriageVerdict, type Usage } from "./types.ts";
 
 /** Triage answers in this long, or the card goes through as written. */
 export const TRIAGE_TIMEOUT_MS = 60_000;
@@ -200,7 +200,7 @@ export function titled(run: Pick<Run, "issue">, line: string): string {
 
 // ---- the session ----
 
-export type TriageSessionResult = { text: string } | { error: string };
+export type TriageSessionResult = { text: string; usage?: (Usage & { model: string | null }) | null } | { error: string };
 
 export interface TriageSessionOptions {
   agent: Agent;
@@ -219,6 +219,12 @@ export interface TriageSessionOptions {
   /** Where the session's folder is made; `/tmp` without it. */
   tmp?: string;
   timeoutMs?: number;
+  /** The turns the session gets; `TRIAGE_TURNS` without it. */
+  maxTurns?: number;
+  /** The project's local stack, open to this session on ports of its own: only the verifier's (`src/core/verifier.ts`). */
+  localStack?: { ports: string };
+  /** Whose session it is, in its names and its folder: `triage` unless said (`cto`, `verify`). */
+  label?: string;
   /** Runs a command; `exec` by default. */
   run_?: typeof exec;
 }
@@ -237,6 +243,22 @@ export function resultText(stdout: string): string | null {
   return null;
 }
 
+/** The tokens of a headless session, from its stream's result line; null when it has none. */
+export function resultUsage(stdout: string): (Usage & { model: string | null }) | null {
+  for (const l of stdout.split("\n").reverse()) {
+    if (!l.trim().startsWith("{")) continue;
+    try {
+      const v = JSON.parse(l) as { type?: string; usage?: Record<string, unknown>; modelUsage?: Record<string, unknown> };
+      if (v.type !== "result" || !v.usage) continue;
+      const n = (x: unknown) => (typeof x === "number" && Number.isFinite(x) ? x : 0);
+      return { input: n(v.usage.input_tokens), output: n(v.usage.output_tokens), cacheRead: n(v.usage.cache_read_input_tokens), cacheWrite: n(v.usage.cache_creation_input_tokens), model: Object.keys(v.modelUsage ?? {})[0] ?? null };
+    } catch {
+      // not a line of the stream
+    }
+  }
+  return null;
+}
+
 /**
  * The headless session that reads a card: in the run's worktree when it still exists (it reads
  * only), else in an empty git folder of its own; its folder in `tmp`, removed after. Comes back with
@@ -246,7 +268,8 @@ export async function triageSession(o: TriageSessionOptions): Promise<TriageSess
   if (!o.agent.oneShotLaunch) return { error: `the ${o.agent.kind} agent cannot run a headless session` };
   const run = o.run_ ?? exec;
   const timeoutMs = o.timeoutMs ?? TRIAGE_TIMEOUT_MS;
-  const base = mkdtempSync(join(o.tmp ?? "/tmp", "shogun-triage-"));
+  const label = o.label ?? "triage";
+  const base = mkdtempSync(join(o.tmp ?? "/tmp", `shogun-${label}-`));
   try {
     const runDir = join(base, "run");
     mkdirSync(runDir, { mode: 0o700 });
@@ -261,8 +284,8 @@ export async function triageSession(o: TriageSessionOptions): Promise<TriageSess
     writeFileSync(promptFile, o.prompt, { mode: 0o600 });
     const launch = o.agent.oneShotLaunch(
       {
-        runId: `triage-${o.run.id}`,
-        name: `triage of ${o.run.id}`,
+        runId: `${label}-${o.run.id}`,
+        name: `${label} of ${o.run.id}`,
         runDir,
         workdir,
         promptFile,
@@ -275,8 +298,9 @@ export async function triageSession(o: TriageSessionOptions): Promise<TriageSess
         readOnly: true,
         closedDirs: o.closedDirs,
         ...(o.hosts?.length ? { hosts: o.hosts } : {}),
+        ...(o.localStack ? { localStack: o.localStack } : {}),
       },
-      { maxTurns: TRIAGE_TURNS, comment: `triage of ${o.run.id}` },
+      { maxTurns: o.maxTurns ?? TRIAGE_TURNS, comment: `${label} of ${o.run.id}` },
     );
     for (const [name, text] of Object.entries(launch.files)) writeFileSync(join(runDir, name), text, { mode: 0o600 });
     const script = join(runDir, "launch.sh");
@@ -285,7 +309,7 @@ export async function triageSession(o: TriageSessionOptions): Promise<TriageSess
     const started = Date.now();
     const r = await run("bash", [script], workdir, timeoutMs);
     const text = resultText(r.stdout);
-    if (text !== null) return { text };
+    if (text !== null) return { text, usage: resultUsage(r.stdout) };
     if (Date.now() - started >= timeoutMs) return { error: `no answer in ${Math.round(timeoutMs / 1000)} s` };
     const last = `${r.stderr}\n${r.stdout}`
       .split("\n")

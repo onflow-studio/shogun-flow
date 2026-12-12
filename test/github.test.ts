@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import type { ExecResult } from "../src/adapters/exec.ts";
-import { GithubCodeHost, GithubTracker, isSetupStep, parseStatusDeploys } from "../src/adapters/github.ts";
+import { answer, GithubCodeHost, GithubTracker, isSetupStep, parseStatusDeploys } from "../src/adapters/github.ts";
 import { planDispatch } from "../src/core/dispatcher.ts";
+import { isExpected, isQuiet } from "../src/log.ts";
 
 const LABELS = { ready: "ready", plan: "plan", working: "working", review: "review", waiting: "waiting", next: "next", later: "later", wontDo: "wont-do" };
 
@@ -22,14 +23,18 @@ function deps(numbers: number[], waits: Record<number, { blockedBy: ReturnType<t
   const calls: string[][] = [];
   const t = new GithubTracker("/tmp/widgets", () => LABELS, () => false, async (args) => {
     calls.push(args);
-    if (args[0] === "api") {
-      const repository = Object.fromEntries([["nameWithOwner", "acme/widgets"], ...numbers.map((n) => [`i${n}`, { blockedBy: { nodes: waits[n]?.blockedBy ?? [] }, subIssues: { nodes: waits[n]?.subIssues ?? [] } }])]);
-      return { code: 0, stdout: JSON.stringify({ data: { repository } }), stderr: "" };
-    }
-    return { code: 0, stdout: JSON.stringify(numbers.map((number) => ({ number, title: `issue ${number}`, body: null, url: `https://github.com/acme/widgets/issues/${number}`, labels: [{ name: "ready" }] }))), stderr: "" };
+    const nodes = numbers.map((number) => ({ number, title: `issue ${number}`, body: null, url: `https://github.com/acme/widgets/issues/${number}`, state: "OPEN", labels: { nodes: [{ name: "ready" }] }, blockedBy: { nodes: waits[number]?.blockedBy ?? [] }, subIssues: { nodes: waits[number]?.subIssues ?? [] } }));
+    return { code: 0, stdout: queues({ ready: nodes }), stderr: "" };
   });
   return { t, calls };
 }
+
+/** The answer to the one query that reads the three queues. */
+function queues(lists: { ready?: unknown[]; plan?: unknown[]; next?: unknown[] }): string {
+  return JSON.stringify({ data: { repository: { nameWithOwner: "acme/widgets", ready: { nodes: lists.ready ?? [] }, plan: { nodes: lists.plan ?? [] }, next: { nodes: lists.next ?? [] } } } });
+}
+
+const queued = (number: number, label: string) => ({ number, title: `issue ${number}`, body: null, url: `https://github.com/acme/widgets/issues/${number}`, state: "OPEN", labels: { nodes: [{ name: label }] } });
 
 /** A code host whose `gh` gives `answer` and keeps the arguments of every call. */
 function host(answer: Partial<ExecResult>) {
@@ -61,11 +66,26 @@ describe("GitHub as the code host", () => {
 
   it("reads a pull request with its head commit", async () => {
     const { t, calls } = host({ stdout: JSON.stringify(PR) });
-    expect(await t.pr(41)).toEqual({ number: 41, url: PR.url, state: "open", checks: "green", failed: [], mergedAt: null, branch: PR.headRefName, head: "1f3a9c0", headAt: Date.parse("2026-10-22T12:00:00Z"), mergeable: true, held: false, draft: false, files: ["src/health.ts"] });
+    expect(await t.pr(41)).toEqual({ number: 41, url: PR.url, state: "open", checks: "green", failed: [], pending: [], mergedAt: null, branch: PR.headRefName, head: "1f3a9c0", headAt: Date.parse("2026-10-22T12:00:00Z"), mergeable: true, held: false, draft: false, files: ["src/health.ts"], commits: expect.any(Array) });
     expect(calls).toEqual([
       ["pr", "view", "41", "--json", "number,url,state,mergedAt,statusCheckRollup,headRefName,headRefOid,mergeable,isDraft,labels,files,changedFiles,commits"],
       ["run", "list", "--commit", "1f3a9c0", "--limit", "50", "--json", "status"],
     ]);
+  });
+
+  it("lists a pull request's commits with the read it already makes, and its last comments in one more", async () => {
+    const commits = [
+      { oid: "aaaaaaa", committedDate: "2026-10-22T11:00:00Z", messageHeadline: "Add the health endpoint" },
+      { oid: "1f3a9c0", committedDate: "2026-10-22T12:00:00Z", messageHeadline: "Test it" },
+    ];
+    const first = host({ stdout: JSON.stringify({ ...PR, commits }) });
+    expect((await first.t.pr(41))!.commits).toEqual([
+      { sha: "aaaaaaa", at: Date.parse("2026-10-22T11:00:00Z"), subject: "Add the health endpoint" },
+      { sha: "1f3a9c0", at: Date.parse("2026-10-22T12:00:00Z"), subject: "Test it" },
+    ]);
+    const talk = host({ stdout: JSON.stringify({ comments: [{ author: { login: "alex" }, body: "pushed the fix", createdAt: "2026-10-22T12:05:00Z" }], reviews: [] }) });
+    expect(await talk.t.prComments(41, 3)).toEqual([{ by: "alex", at: Date.parse("2026-10-22T12:05:00Z"), text: "pushed the fix" }]);
+    expect(talk.calls).toEqual([["pr", "view", "41", "--json", "comments,reviews"]]);
   });
 
   it("reads a green rollup as pending while a workflow run at the head waits for a runner", async () => {
@@ -121,6 +141,24 @@ describe("GitHub as the code host", () => {
     for (const stderr of ["dial tcp: network is unreachable", "TLS handshake timeout", "HTTP 503: Service Unavailable", "HTTP 403: rate limit exceeded"]) {
       await expect(host({ code: 1, stderr }).t.pr(41)).rejects.toThrow(stderr);
     }
+  });
+
+  it("names the checks that have not finished, apart from those that fail", async () => {
+    const state = await pr({ statusCheckRollup: [{ name: "lint", status: "COMPLETED", conclusion: "SUCCESS" }, { name: "E2E (1)", status: "QUEUED", conclusion: null }, { name: "E2E (2)", status: "COMPLETED", conclusion: "FAILURE" }, { context: "E2E (3)", state: "EXPECTED" }] });
+    expect(state).toMatchObject({ checks: "red", failed: ["E2E (2)"], pending: ["E2E (1)", "E2E (3)"] });
+  });
+
+  it("opens a merge train's pull request into the base it is given, in one call", async () => {
+    const { t, calls } = host({ stdout: "https://github.com/acme/widgets/pull/90\n" });
+    expect(await t.openPr({ branch: "shogun/train-3", base: "main", title: "Train 3: #41, #42", body: "- #41" })).toEqual({ number: 90, url: "https://github.com/acme/widgets/pull/90" });
+    expect(calls).toEqual([["pr", "create", "--head", "shogun/train-3", "--base", "main", "--title", "Train 3: #41, #42", "--body", "- #41"]]);
+    await expect(host({ stdout: "" }).t.openPr({ branch: "shogun/train-3", base: "main", title: "t", body: "b" })).rejects.toThrow("no pull request address");
+  });
+
+  it("closes a pull request with a comment saying where it went", async () => {
+    const { t, calls } = host({});
+    await t.closePr(41, "Merged with train 3 in #90.");
+    expect(calls).toEqual([["pr", "close", "41", "--comment", "Merged with train 3 in #90."]]);
   });
 
   it("merges only the commit it is given", async () => {
@@ -189,7 +227,7 @@ describe("GitHub as the code host", () => {
       return { code: 0, stdout: JSON.stringify(sha ? statuses[sha] : commits), stderr: "" };
     });
     const runs = await t.deployStatuses("deploy/production", "main", Date.parse("2026-10-08T00:00:00Z"));
-    expect(calls[0]).toEqual(["api", "repos/{owner}/{repo}/commits?sha=main&since=2026-10-07T23:55:00.000Z&per_page=30", "--jq", "[.[] | {sha, html_url}]"]);
+    expect(calls[0]).toEqual(["api", "repos/{owner}/{repo}/commits?sha=main&since=2026-10-07T23:55:00.000Z&per_page=30", "--jq", "[.[] | {sha, html_url}]", "-i"]);
     expect(calls.slice(1).map((c) => c[1])).toEqual(["repos/{owner}/{repo}/commits/bbb/statuses?per_page=100", "repos/{owner}/{repo}/commits/aaa/statuses?per_page=100", "repos/{owner}/{repo}/commits/old/statuses?per_page=100"]);
     expect(calls[1]![2]).toBe("--jq");
     expect(calls[1]![3]).toBe("[.[] | {id, state, context, target_url, created_at}]");
@@ -238,8 +276,8 @@ describe("GitHub as the code host", () => {
       JSON.stringify([{ context: "ci/deploy", state: "pending" }]),
     ];
     const t = new GithubCodeHost("/tmp/widgets", () => "hold", async (args) => (calls.push(args), { code: 0, stdout: answers.shift()!, stderr: "" }));
-    expect(await t.baseChecks("main")).toEqual({ head: "deadbeef1234", checks: "red", failed: ["test"], url: "https://github.com/acme/widgets/commit/deadbeef1234" });
-    expect(calls[0]).toEqual(["api", "repos/{owner}/{repo}/commits/main", "--jq", "{sha, html_url}"]);
+    expect(await t.baseChecks("main")).toEqual({ head: "deadbeef1234", checks: "red", failed: ["test"], done: ["test", "lint"], url: "https://github.com/acme/widgets/commit/deadbeef1234" });
+    expect(calls[0]).toEqual(["api", "repos/{owner}/{repo}/commits/main", "--jq", "{sha, html_url}", "-i"]);
     expect(calls[1]![1]).toBe("repos/{owner}/{repo}/commits/deadbeef1234/check-runs?per_page=100");
     expect(calls[2]![1]).toBe("repos/{owner}/{repo}/commits/deadbeef1234/status");
   });
@@ -291,14 +329,63 @@ describe("GitHub as the code host", () => {
 
   it("tells a branch behind its base from one up to date, against the pull request's own base", async () => {
     const calls: string[][] = [];
-    const answers = [JSON.stringify({ baseRefName: "main" }), "3\n", JSON.stringify({ baseRefName: "main" }), "0\n"];
+    // The pull request's base is asked once: it rarely changes.
+    const answers = [JSON.stringify({ baseRefName: "main" }), "3\n", "0\n"];
     const t = new GithubCodeHost("/tmp/widgets", () => "hold", async (args) => (calls.push(args), { code: 0, stdout: answers.shift()!, stderr: "" }));
     expect(await t.behind(41, "1f3a9c0")).toBe(true);
     expect(await t.behind(41, "5a6b7c8")).toBe(false);
-    expect(calls.slice(0, 2)).toEqual([
+    expect(calls).toEqual([
       ["pr", "view", "41", "--json", "baseRefName"],
-      ["api", "repos/{owner}/{repo}/compare/main...1f3a9c0", "--jq", ".behind_by"],
+      ["api", "repos/{owner}/{repo}/compare/main...1f3a9c0", "--jq", ".behind_by", "-i"],
+      ["api", "repos/{owner}/{repo}/compare/main...5a6b7c8", "--jq", ".behind_by", "-i"],
     ]);
+  });
+
+  it("asks again with the ETag of what it read, and keeps that answer on GitHub's 304", async () => {
+    const calls: string[][] = [];
+    const answers = [
+      { code: 0, stdout: JSON.stringify({ baseRefName: "main" }), stderr: "" },
+      { code: 0, stdout: 'HTTP/2.0 200 OK\r\nEtag: W/"abc"\r\nX-Ratelimit-Remaining: 4000\r\n\r\n2\n', stderr: "" },
+      { code: 1, stdout: "HTTP/2.0 304 Not Modified\r\nX-Ratelimit-Remaining: 4000\r\n\r\n", stderr: "gh: HTTP 304" },
+      { code: 0, stdout: 'HTTP/2.0 200 OK\r\nEtag: W/"def"\r\n\r\n0\n', stderr: "" },
+    ];
+    const t = new GithubCodeHost("/tmp/widgets", () => "hold", async (args) => (calls.push(args), answers.shift()!));
+    expect(await t.behind(41, "1f3a9c0")).toBe(true);
+    expect(await t.behind(41, "1f3a9c0")).toBe(true);
+    expect(await t.behind(41, "1f3a9c0")).toBe(false);
+    expect(calls[1]).toEqual(["api", "repos/{owner}/{repo}/compare/main...1f3a9c0", "--jq", ".behind_by", "-i"]);
+    expect(calls[2]!.slice(4)).toEqual(["-i", "-H", 'If-None-Match: W/"abc"']);
+    expect(calls[3]!.slice(4)).toEqual(["-i", "-H", 'If-None-Match: W/"abc"']);
+  });
+
+  it("reads a pull request once for the reads a pass makes of it in a row, and again after a write or a sign of activity", async () => {
+    let now = 0;
+    const calls: string[][] = [];
+    const view = JSON.stringify({ number: 41, url: "https://github.com/acme/widgets/pull/41", state: "OPEN", mergedAt: null, statusCheckRollup: [{ name: "test", status: "IN_PROGRESS" }], headRefName: "shogun/9", headRefOid: "1f3a9c0", mergeable: "MERGEABLE", labels: [], files: [], changedFiles: 0 });
+    const t = new GithubCodeHost("/tmp/widgets", () => "hold", async (args) => (calls.push(args), { code: 0, stdout: args[1] === "view" ? view : "", stderr: "" }), () => now);
+    const views = () => calls.filter((c) => c[1] === "view").length;
+    expect((await t.pr(41))?.checks).toBe("pending");
+    now += 2_000;
+    await t.pr(41);
+    expect(views()).toBe(1);
+    await t.pr(42);
+    expect(views()).toBe(2);
+    t.active();
+    await t.pr(41);
+    expect(views()).toBe(3);
+    await t.updateBranch(41, "1f3a9c0");
+    await t.pr(41);
+    expect(views()).toBe(4);
+    now += 15_000;
+    await t.pr(41);
+    expect(views()).toBe(5);
+  });
+
+  it("does not keep a read of a pull request that failed", async () => {
+    const answers = [{ code: 1, stdout: "", stderr: "HTTP 502: Bad Gateway" }, { code: 0, stdout: JSON.stringify({ number: 41, url: "u", state: "MERGED", mergedAt: "2026-10-08T12:00:00Z", statusCheckRollup: [], headRefName: "shogun/9", headRefOid: "1f3a9c0", mergeable: "UNKNOWN", labels: [], files: [], changedFiles: 0 }), stderr: "" }];
+    const t = new GithubCodeHost("/tmp/widgets", () => "hold", async () => answers.shift()!, () => 0);
+    await expect(t.pr(41)).rejects.toThrow("gh pr view: HTTP 502");
+    expect((await t.pr(41))?.state).toBe("merged");
   });
 
   it("opens GitHub's own revert of a merged pull request, titled after it", async () => {
@@ -357,16 +444,58 @@ describe("GitHub Issues as the tracker", () => {
       ["5", [], []],
       ["7", ["3", "acme/gadgets#12"], ["8"]],
     ]);
-    const graphql = calls.filter((c) => c[1] === "graphql");
-    expect(graphql).toHaveLength(1);
-    expect(graphql[0]!.slice(0, 6)).toEqual(["api", "graphql", "-F", "owner={owner}", "-F", "name={repo}"]);
-    expect(graphql[0]![7]).toContain("i5: issue(number: 5)");
+    // One call: the ready issues come with what they wait for.
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.slice(0, 12)).toEqual(["api", "graphql", "-F", "owner={owner}", "-F", "name={repo}", "-f", "ready=ready", "-f", "plan=plan", "-f", "next=next"]);
+    expect(calls[0]![13]).toContain("blockedBy(first: 50)");
   });
 
-  it("does not ask about dependencies when nothing is ready", async () => {
-    const { t, calls } = deps([], {});
-    expect(await t.ready()).toEqual([]);
-    expect(calls.some((c) => c[1] === "graphql")).toBe(false);
+  it("reads the three queues in one call for the reads a pass makes in a row, and again on the next pass", async () => {
+    let now = 0;
+    const calls: string[][] = [];
+    const t = new GithubTracker("/tmp/widgets", () => LABELS, () => false, async (args) => (calls.push(args), { code: 0, stdout: queues({ ready: [queued(4, "ready")], plan: [queued(6, "plan")], next: [queued(8, "next")] }), stderr: "" }), () => now);
+    expect([(await t.ready()).map((i) => i.id), (await t.toPlan()).map((i) => i.id), (await t.next()).map((i) => i.id)]).toEqual([["4"], ["6"], ["8"]]);
+    expect(calls).toHaveLength(1);
+    now += 60_000;
+    await t.ready();
+    await t.toPlan();
+    expect(calls).toHaveLength(2);
+  });
+
+  it("reads a quiet repository's queues less and less often, five minutes apart at most, and at once again on a sign of activity", async () => {
+    let now = 0;
+    const calls: string[][] = [];
+    const t = new GithubTracker("/tmp/widgets", () => LABELS, () => false, async (args) => (calls.push(args), { code: 0, stdout: args[0] === "api" ? queues({ next: [queued(8, "next")] }) : "", stderr: "" }), () => now);
+    const reads: number[] = [];
+    // A dispatch pass a minute for half an hour: when the queues were really read.
+    for (let minute = 0; minute < 30; minute++) {
+      now = minute * 60_000;
+      const before = calls.length;
+      expect(await t.ready()).toEqual([]);
+      expect((await t.next()).map((i) => i.id)).toEqual(["8"]);
+      if (calls.length > before) reads.push(minute);
+    }
+    expect(reads).toEqual([0, 1, 3, 7, 12, 17, 22, 27]);
+    // A run at work, the owner on the page: the next pass reads.
+    now += 60_000;
+    t.active();
+    await t.ready();
+    expect(calls).toHaveLength(reads.length + 1);
+    // And so does the pass after a write, whatever was read a moment before.
+    await t.mark("8", "ready", "queued");
+    await t.ready();
+    expect(calls.filter((c) => c[0] === "api")).toHaveLength(reads.length + 2);
+  });
+
+  it("keeps reading every pass while an issue is ready or to plan", async () => {
+    let now = 0;
+    const calls: string[][] = [];
+    const t = new GithubTracker("/tmp/widgets", () => LABELS, () => false, async (args) => (calls.push(args), { code: 0, stdout: queues({ plan: [queued(6, "plan")] }), stderr: "" }), () => now);
+    for (let minute = 0; minute < 10; minute++) {
+      now = minute * 60_000;
+      await t.ready();
+    }
+    expect(calls).toHaveLength(10);
   });
 
   it("holds a blocked issue until its blocker closes, then starts it on the next pass", async () => {
@@ -392,13 +521,11 @@ describe("GitHub Issues as the tracker", () => {
   });
 
   it("lists the issues to plan, and moves a planned one to ready", async () => {
-    const { t, calls } = tracker({ stdout: "[]" });
-    await t.toPlan();
+    const { t, calls } = tracker({ stdout: queues({ plan: [queued(9, "plan"), queued(2, "plan")] }) });
+    expect((await t.toPlan()).map((i) => [i.id, i.labels])).toEqual([["2", ["plan"]], ["9", ["plan"]]]);
     await t.markReady("9", "build it");
-    expect(calls).toEqual([
-      ["issue", "list", "--state", "open", "--label", "plan", "--limit", "50", "--json", "number,title,body,url,labels,state"],
-      ["issue", "edit", "9", "--add-label", "ready", "--remove-label", "plan"],
-    ]);
+    expect(calls.map((c) => c.slice(0, 2))).toEqual([["api", "graphql"], ["issue", "edit"]]);
+    expect(calls[1]).toEqual(["issue", "edit", "9", "--add-label", "ready", "--remove-label", "plan"]);
   });
 
   it("lists every open issue, oldest first, asking what they wait for 50 issues at a time", async () => {
@@ -510,10 +637,85 @@ describe("GitHub Issues as the tracker", () => {
     const calls: string[][] = [];
     const t = new GithubTracker("/tmp/widgets", () => LABELS, () => false, async (args) => {
       calls.push(args);
-      return { code: 0, stdout: JSON.stringify([12, 3].map((number) => ({ number, title: `issue ${number}`, body: null, url: `https://github.com/acme/widgets/issues/${number}`, labels: [{ name: "next" }] }))), stderr: "" };
+      return { code: 0, stdout: queues({ next: [12, 3].map((number) => queued(number, "next")) }), stderr: "" };
     });
     expect((await t.next()).map((i) => i.id)).toEqual(["3", "12"]);
-    expect(calls[0]).toEqual(["issue", "list", "--state", "open", "--label", "next", "--limit", "50", "--json", expect.any(String)]);
+    expect(calls[0]).toContain("next=next");
+  });
+
+  it("marks GitHub's own troubles as errors to expect, a held-back call as a quiet one, and leaves any other failure as it was", async () => {
+    const failing = async (stderr: string) => tracker({ code: 1, stderr }).t.ready().catch((e: Error) => e);
+    const limited = await failing("HTTP 403: API rate limit exceeded for user ID 1234.");
+    expect([(limited as Error).message, isExpected(limited), isQuiet(limited)]).toEqual(["gh api graphql: HTTP 403: API rate limit exceeded for user ID 1234.", true, false]);
+    const away = await failing("error connecting to api.github.com");
+    expect([isExpected(away), isQuiet(away)]).toEqual([true, false]);
+    const paused = await failing("GitHub calls are paused until 14:10: the API rate limit of github.com was reached");
+    expect([isExpected(paused), isQuiet(paused)]).toEqual([true, true]);
+    const other = await failing("GraphQL: Could not resolve to a Repository");
+    expect([isExpected(other), isQuiet(other)]).toEqual([false, false]);
+    const pr = await host({ code: 1, stderr: "GitHub calls are paused: github.com cannot be reached, trying again shortly" }).t.pr(41).catch((e: Error) => e);
+    expect([(pr as Error).message.startsWith("gh pr view: GitHub calls are paused"), isQuiet(pr)]).toEqual([true, true]);
+  });
+
+  it("reads an answer as JSON, and an empty one or one that is not JSON as a failed read to expect, named after its call", () => {
+    expect(answer<{ data: number[] }>("gh api graphql", ' {"data": [1, 2]}\n')).toEqual({ data: [1, 2] });
+    expect(answer("gh pr list", "[]")).toEqual([]);
+    expect(answer("gh api", "null")).toBeNull();
+    const read = (text: string) => {
+      try {
+        return answer("gh api graphql", text);
+      } catch (e) {
+        return e;
+      }
+    };
+    for (const [text, message] of [
+      ["", "gh api graphql: an empty answer"],
+      [" \n", "gh api graphql: an empty answer"],
+      ['{"data": {"repository"', "gh api graphql: an answer that is not JSON"],
+      ["<html>Bad gateway</html>", "gh api graphql: an answer that is not JSON"],
+    ] as const) {
+      const e = read(text);
+      expect(e).toBeInstanceOf(Error);
+      expect(e).not.toBeInstanceOf(SyntaxError);
+      expect([(e as Error).message, isExpected(e), isQuiet(e)]).toEqual([message, true, false]);
+    }
+  });
+
+  it("reads a gh that ended well with nothing to say as a failed read of the queues, and asks again at the next read", async () => {
+    let stdout = "";
+    const calls: string[][] = [];
+    const t = new GithubTracker("/tmp/widgets", () => LABELS, () => false, async (args) => (calls.push(args), { code: 0, stdout, stderr: "" }));
+    const empty = await t.ready().catch((e: Error) => e);
+    expect([(empty as Error).message, isExpected(empty), isQuiet(empty)]).toEqual(["gh api graphql: an empty answer", true, false]);
+    stdout = queues({ ready: [queued(4, "ready")] }).slice(0, 40);
+    const cut = await t.toPlan().catch((e: Error) => e);
+    expect([(cut as Error).message, isExpected(cut)]).toEqual(["gh api graphql: an answer that is not JSON", true]);
+    // Nothing of a failed read is kept: the next one asks GitHub again.
+    stdout = queues({ ready: [queued(4, "ready")] });
+    expect((await t.ready()).map((i) => i.id)).toEqual(["4"]);
+    expect(calls).toHaveLength(3);
+  });
+
+  it("reads an empty answer about an issue, a pull request or the base branch as a failed read too", async () => {
+    const failing = async (read: Promise<unknown>) => ((await read.catch((e: Error) => e)) as Error).message;
+    expect(await failing(tracker({}).t.issue("7"))).toBe("gh issue view: an empty answer");
+    expect(await failing(tracker({}).t.open())).toBe("gh issue list: an empty answer");
+    expect(await failing(host({}).t.pr(41))).toBe("gh pr view: an empty answer");
+    expect(await failing(host({}).t.prForBranch("shogun/7"))).toBe("gh pr list: an empty answer");
+    expect(await failing(host({}).t.baseChecks("main"))).toBe("gh api repos/{owner}/{repo}/commits/main: an empty answer");
+  });
+
+  it("never keeps an empty answer with its ETag: a 304 after it would have nothing to hand back", async () => {
+    const answers = ['HTTP/2.0 200 OK\nEtag: "a1"\n\n', 'HTTP/2.0 200 OK\nEtag: "a2"\n\n3\n'];
+    const calls: string[][] = [];
+    const t = new GithubCodeHost("/tmp/widgets", () => "hold", async (args) => {
+      calls.push(args);
+      return { code: 0, stdout: args[0] === "pr" ? JSON.stringify({ baseRefName: "main" }) : answers.shift()!, stderr: "" };
+    });
+    expect(await t.behind(41, "1f3a9c0")).toBe(false);
+    expect(await t.behind(41, "1f3a9c0")).toBe(true);
+    // The second read carried no ETag of the empty answer.
+    expect(calls.filter((c) => c[0] === "api").map((c) => c.includes("-H"))).toEqual([false, false]);
   });
 
   it("takes an issue off both queues when a run claims it", async () => {

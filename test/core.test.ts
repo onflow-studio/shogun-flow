@@ -10,14 +10,15 @@ import { rollup } from "../src/adapters/github.ts";
 import { machineGauge } from "../src/adapters/machine.ts";
 import { ConfigSchema, deploySource, roleSwitchPatch, rolesOff } from "../src/config.ts";
 import { matchPath } from "../src/core/lanes.ts";
-import { heldReason, MACHINE_LIMITS, partsOn, placeHeld, planDispatch, shareCap, stuckOn } from "../src/core/dispatcher.ts";
-import { branchFor, classifyMessage, classifyReview, classifySetup, findPr, followUps, messageTail, screenChoices, textQuestion } from "../src/core/outcome.ts";
+import { heldReason, MACHINE_LIMITS, partsOn, placeHeld, placesOf, placesWords, planDispatch, shareCap, stuckOn, unservedPlaces } from "../src/core/dispatcher.ts";
+import { isLeft, leftPrsCardText } from "../src/core/left-prs.ts";
+import { branchFor, classifyMessage, classifyReview, classifySetup, findPr, followUpDetail, followUps, leftForOwner, messageTail, screenChoices, textQuestion } from "../src/core/outcome.ts";
 import { stackText } from "../src/core/stack.ts";
 import { portRange, rangePorts, slotRange, STACK_PORT_BASE, STACK_PORTS, STACK_SLOTS, stackEnv } from "../src/core/ports.ts";
 import { agentKinds, AUTO, baseAgent, expandKinds, promptFor, splitCodex } from "../src/core/auto.ts";
 import { fillPrompt, isOn, loadRoles, parseRole, readsFiles, triggerText } from "../src/core/roles.ts";
 import { queuedByReport } from "../src/core/runs.ts";
-import type { Issue, LaunchRequest } from "../src/core/types.ts";
+import type { Issue, LaunchRequest, Run } from "../src/core/types.ts";
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -106,6 +107,37 @@ describe("planDispatch", () => {
     expect(planDispatch({ mode: "dry", cap: 2, ready: [issue(1), issue(2), issue(3)], live: [] }).start.map((i) => Number(i.id))).toEqual([1, 2]);
   });
 
+  it("gives no place to an issue whose runs all wait for the owner, and still starts no second run on it", () => {
+    const full = planDispatch({ mode: "live", cap: 2, ready: [issue(1), issue(2), issue(3), issue(8)], live: ["7", "8", "9"], waiting: ["8", "9"] });
+    expect(full.free).toBe(1);
+    expect(full.start.map((i) => i.id)).toEqual(["1"]);
+    expect(full.waiting.map((w) => [w.issue.id, w.wait?.now.kind])).toEqual([["2", "cap"], ["3", "cap"], ["8", "run"]]);
+    // An issue named as waiting that has no live run frees nothing.
+    expect(planDispatch({ mode: "live", cap: 1, ready: [issue(1)], live: ["7"], waiting: ["5"] }).start).toEqual([]);
+  });
+
+  it("holds new starts while answered runs are back at work over the cap", () => {
+    // Two waited, two started in their places, the owner answered both: four at work under a cap of two.
+    const over = planDispatch({ mode: "live", cap: 2, ready: [issue(1)], live: ["6", "7", "8", "9"], waiting: [] });
+    expect(over.free).toBe(0);
+    expect(over.waiting.map((w) => w.wait?.now.kind)).toEqual(["cap"]);
+    // One of the four ends and one waits again: still two at work, nothing starts; one more ends and a place is free.
+    expect(planDispatch({ mode: "live", cap: 2, ready: [issue(1)], live: ["7", "8", "9"], waiting: ["9"] }).start).toEqual([]);
+    expect(planDispatch({ mode: "live", cap: 2, ready: [issue(1)], live: ["8", "9"], waiting: ["9"] }).start.map((i) => i.id)).toEqual(["1"]);
+  });
+
+  it("counts a place per issue with a run at work: an issue waits only when every live run on it does", () => {
+    const run = (id: string, n: number, project = "acme/widgets") => ({ id, project, issue: String(n) }) as Run;
+    const live = [run("a", 1), run("b", 1), run("c", 2), run("d", 3), run("e", 3, "acme/gadgets")];
+    // #1 has a builder waiting and a reviewer at work: it holds its place. #2 only waits. #3 is two projects' issues.
+    expect(placesOf(live, [live[0]!, live[2]!, live[4]!])).toEqual({ held: ["1", "3"], waiting: ["2", "3"] });
+    expect(placesOf(live, [])).toEqual({ held: ["1", "2", "3", "3"], waiting: [] });
+    expect(unservedPlaces(live.filter((r) => r.id !== "e"), new Set(["acme/widgets"]))).toBe(0);
+    expect(placesWords(2, 6, 4)).toBe("2 of 6 working, 4 waiting for you");
+    expect(placesWords(0, 6, 6)).toBe("0 of 6 working, 6 waiting for you");
+    expect(placesWords(3, 3)).toBe("3 of 3 working");
+  });
+
   it("starts nothing when live runs exceed a lowered cap", () => {
     expect(planDispatch({ mode: "live", cap: 1, ready: [issue(1)], live: ["7", "8"] }).start).toEqual([]);
   });
@@ -186,6 +218,21 @@ describe("classifySetup", () => {
     expect(classifySetup("REVIEW OK\n**SETUP CHANGES: agents must run the linter first**")).toEqual({ kind: "changes", reason: "agents must run the linter first" });
     expect(classifySetup("REVIEW OK")).toBeNull();
     expect(classifyReview("REVIEW CHANGES: no test\nSETUP DOCS ONLY")).toEqual({ kind: "changes", reason: "no test" });
+  });
+});
+
+describe("leftForOwner", () => {
+  const card = { kind: "report", detail: followUpDetail(["open a diagram and confirm the label shows"]), choices: [], before: null };
+  it("knows the report a merge leaves for the owner from a hand-over's", () => {
+    expect(card.detail).toBe("Follow-up for you:\n- open a diagram and confirm the label shows");
+    expect(leftForOwner(card)).toBe(true);
+    // A hand-over lists the same lines, under its own text and with its choices.
+    expect(leftForOwner({ ...card, detail: `https://example.com/pr/41\n\n${card.detail}`, choices: [{ label: "merge once green" }] })).toBe(false);
+    expect(leftForOwner({ ...card, kind: "blocked" })).toBe(false);
+    expect(leftForOwner({ ...card, detail: null })).toBe(false);
+  });
+  it("reads the card as it was written when triage rewrote it", () => {
+    expect(leftForOwner({ kind: "report", detail: "A check of the lesson editor is yours.", choices: [], before: { detail: card.detail, choices: [] } })).toBe(true);
   });
 });
 
@@ -380,6 +427,7 @@ describe("guard", () => {
     ["gh", "gh pr edit 4 --base other"],
     ["gh", "gh pr edit 4 -B other"],
     ["gh", "gh pr close 5"],
+    ["gh", "gh pr close https://github.com/acme/widgets/pull/5"],
     ["gh", "gh pr close shogun/2-y --comment done"],
     ["gh", "gh workflow run ci.yml"],
     ["gh", "gh repo create acme/other --public"],
@@ -895,6 +943,35 @@ describe("guard", () => {
   });
 });
 
+describe("the pull requests nobody watches", () => {
+  it("is one that is open on a run's branch, its issue closed, with no live run and no open card", () => {
+    const left = { open: true, runBranch: true, issueClosed: true, live: false, card: false };
+    expect(isLeft(left)).toBe(true);
+    for (const not of [{ open: false }, { runBranch: false }, { issueClosed: false }, { live: true }, { card: true }]) expect(isLeft({ ...left, ...not }), JSON.stringify(not)).toBe(false);
+  });
+  it("lists them on one card, lowest first, with no choice that closes one", () => {
+    const text = leftPrsCardText([
+      { pr: 44, url: "https://github.com/acme/widgets/pull/44", issue: "ENG-9", title: "Add a version endpoint", mergeable: true },
+      { pr: 41, url: "https://github.com/acme/widgets/pull/41", issue: "7", title: "Add a health endpoint", mergeable: false },
+    ]);
+    expect(text.question).toBe("Pull requests #41, #44 are open on closed issues\nNo run and no card covers them, so nothing here will merge, fix or close them. Close each on the code host, or open its issue again to have it picked up.");
+    expect(text.detail).toBe("pull request #41 (#7 Add a health endpoint, closed): conflicts with its base\nhttps://github.com/acme/widgets/pull/41\n\npull request #44 (ENG-9 Add a version endpoint, closed)\nhttps://github.com/acme/widgets/pull/44");
+  });
+});
+
+describe("the guard on closing a pull request", () => {
+  const run = { baseBranch: "main", branch: "shogun/1-x", project: "acme/widgets" };
+  const why = /closing another run's pull request is refused/;
+  it("lets a run started on a pull request close it by its number or address, and no other", () => {
+    for (const cmd of ["gh pr close 41", "gh pr close 41 --comment superseded", "gh pr close https://github.com/acme/widgets/pull/41", "gh pr close shogun/1-x", "gh pr close"]) expect(refusal(cmd, { ...run, pr: "41" }), cmd).toBeNull();
+    for (const cmd of ["gh pr close 42", "gh pr close 4", "gh pr close 410", "gh pr close https://github.com/acme/other/pull/41", "gh pr close shogun/2-y"]) expect(refusal(cmd, { ...run, pr: "41" }), cmd).toMatch(why);
+  });
+  it("refuses every number while the run was started on none", () => {
+    expect(refusal("gh pr close 41", run)).toMatch(why);
+    expect(refusal("gh pr close 41", { ...run, pr: "" })).toMatch(why);
+  });
+});
+
 describe("adapters and config", () => {
   it("rolls checks up to one verdict", () => {
     expect(rollup([])).toBe("none");
@@ -1118,7 +1195,7 @@ describe("adapters and config", () => {
     expect(c.dispatch.maxAgents).toBe(3);
     expect(c.agent.permissions).toBeUndefined();
     expect(c.roles.review).toBe(true);
-    expect(c.merge).toEqual({ auto: false, method: "squash", allowSetup: [] });
+    expect(c.merge).toEqual({ auto: false, method: "squash", allowSetup: [], train: { on: false, max: 5, waitMinutes: 3, slow: [], reruns: 1 } });
     expect(c.tracker.holdLabel).toBe("shogun:hold");
     expect(ConfigSchema.safeParse({ merge: { method: "fast-forward" } }).success).toBe(false);
     expect(c.roles.ciFixer).toBe(true);
@@ -1136,7 +1213,7 @@ describe("adapters and config", () => {
   });
 
   it("defaults the machine limits and checks what is set", () => {
-    expect(MACHINE_LIMITS).toEqual({ maxLoadPerCore: 2, minFreeMemory: 0.1 });
+    expect(MACHINE_LIMITS).toEqual({ maxCpuBusy: 0.85, maxLoadPerCore: 2, minFreeMemory: 0.1 });
     expect(ConfigSchema.parse({}).dispatch).toMatchObject(MACHINE_LIMITS);
     expect(ConfigSchema.parse({ dispatch: { maxLoadPerCore: 2.5 } }).dispatch).toMatchObject({ maxLoadPerCore: 2.5, minFreeMemory: 0.1, maxAgents: 3 });
     expect(ConfigSchema.safeParse({ dispatch: { maxLoadPerCore: 0 } }).success).toBe(false);
@@ -1214,7 +1291,7 @@ describe("adapters and config", () => {
   it("refuses a role whose trigger it does not know, saying what it knows", () => {
     const role = parseRole("audit.md", "---\nname: audit\non: nightly\n---\nAudit", "repository");
     expect(role.trigger).toBeNull();
-    expect(role.error).toBe('audit.md: on: "nightly" is not a trigger shogun-flow knows. use a place (plan, before-build, build, after-build, red, after-merge), card, a schedule (every 30m, every 2h when idle, at 07:00, at 07:30 mon) or an event (on deploy.failed)');
+    expect(role.error).toBe('audit.md: on: "nightly" is not a trigger shogun-flow knows. use a place (plan, before-build, build, after-build, red, after-merge), card, escalation, follow-up, a schedule (every 30m, every 2h when idle, at 07:00, at 07:30 mon) or an event (on deploy.failed)');
     expect(parseRole("audit.md", "---\non: every 1m\n---\nAudit", "repository").error).toContain("every 5 minutes at the most often");
   });
 

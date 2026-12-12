@@ -35,6 +35,24 @@ export function followUps(text: string): string[] {
   return [...new Set(lines)].slice(0, FOLLOW_UPS_MAX);
 }
 
+/** What opens the detail of the report card a merge leaves for the owner (`RunManager.finishMerged`). */
+export const FOLLOW_UP_HEAD = "Follow-up for you:";
+
+/** The detail of the card a merge leaves: each check the builders could not make, a line. */
+export function followUpDetail(left: string[]): string {
+  return `${FOLLOW_UP_HEAD}\n${left.map((f) => `- ${f}`).join("\n")}`;
+}
+
+/**
+ * Whether a report card is the one a merge leaves for the owner (a check only they can make): it has no
+ * choices and its detail, as written before triage read it, opens with `FOLLOW_UP_HEAD`. Such a card is
+ * about what comes after the merge, so the merge never closes it: only the owner's answer does.
+ */
+export function leftForOwner(card: { kind: string; detail: string | null; choices: unknown[]; before?: { detail: string | null; choices: unknown[] } | null }): boolean {
+  const written = card.before ?? card;
+  return card.kind === "report" && !written.choices.length && (written.detail ?? "").startsWith(FOLLOW_UP_HEAD);
+}
+
 export type Review = { kind: "ok" } | { kind: "changes"; reason: string };
 
 /** A reviewer ends on `REVIEW OK` or `REVIEW CHANGES: <reason>`; the last one in the message wins. */

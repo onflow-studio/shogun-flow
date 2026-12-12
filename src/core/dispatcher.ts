@@ -1,4 +1,5 @@
 import { issueOrder, issueRef } from "./outcome.ts";
+import { type Apart, apartWords, crowdedBy, waitedOut } from "./areas.ts";
 import { type Lane, type LaneHold, lanesOf, laneWait } from "./lanes.ts";
 import type { Issue, Run } from "./types.ts";
 
@@ -6,20 +7,24 @@ export type Mode = "dry" | "live";
 
 /** What the machine is doing right now. Measured outside, so the plan stays pure. */
 export interface Machine {
-  /** The 1-minute load average divided by the number of cores. */
+  /** The 1-minute load average divided by the number of cores: every thread that waits to run, whatever its priority. It holds the starts only without `cpuBusy`. */
   loadPerCore: number;
+  /** The share of CPU time in use over the last minute, 0 to 1; null or absent where the CPU's times cannot be read. */
+  cpuBusy?: number | null;
   /** Free memory as a share of the total, 0 to 1. */
   freeMemory: number;
 }
 
 export interface MachineLimits {
-  /** New starts are held above this load per core. */
+  /** New starts are held above this share of the CPU in use, 0 to 1; `MACHINE_LIMITS`'s when left out. */
+  maxCpuBusy?: number;
+  /** New starts are held above this load per core, where the CPU's share cannot be read. */
   maxLoadPerCore: number;
   /** New starts are held below this share of free memory, 0 to 1. */
   minFreeMemory: number;
 }
 
-export const MACHINE_LIMITS: MachineLimits = { maxLoadPerCore: 2, minFreeMemory: 0.1 };
+export const MACHINE_LIMITS: Required<MachineLimits> = { maxCpuBusy: 0.85, maxLoadPerCore: 2, minFreeMemory: 0.1 };
 
 export interface DispatchInput {
   mode: Mode;
@@ -31,6 +36,8 @@ export interface DispatchInput {
   toPlan?: Issue[];
   /** Issues that already have a live run. */
   live: string[];
+  /** Those of `live` whose runs all wait for the owner (`placesOf`): the issue starts no other run, and holds no place. */
+  waiting?: string[];
   /** An issue carrying one of these labels (whatever its case) never starts: it waits, and says why. */
   skipLabels?: string[];
   /** Starts still preparing their workspace elsewhere: each holds a place. */
@@ -44,6 +51,8 @@ export interface DispatchInput {
   unblock?: Record<string, string[]>;
   /** The project's serial lanes and who holds each now (`laneHeld`): an issue whose plan names a held lane waits. */
   lanes?: { lanes: Lane[]; held: LaneHold[] };
+  /** The live builders' areas and the queued issues' (`src/core/areas.ts`): a build in an area a builder is in lets other ready work start first. */
+  apart?: Apart;
 }
 
 /** What holds an issue now. */
@@ -53,6 +62,7 @@ export type WaitNow =
   | { kind: "blockers"; ids: string[] }
   | { kind: "children"; ids: string[] }
   | { kind: "lane"; text: string }
+  | { kind: "area"; text: string; by: string }
   | { kind: "limit"; text: string }
   | { kind: "hold"; text: string }
   | { kind: "cap"; cap: number }
@@ -90,9 +100,16 @@ export interface DispatchPlan {
 const short = (n: number): string => String(Number(n.toFixed(2)));
 const percent = (share: number): string => `${Math.round(share * 100)}%`;
 
-/** Why new starts are held on this machine, or null when it has room. */
+/**
+ * Why new starts are held on this machine, or null when it has room. The CPU's busy share decides
+ * where it is measured: the load average counts every thread that waits to run, background ones
+ * queued on a few slow cores among them, and reads high on a machine that is mostly idle.
+ */
 export function heldReason(machine: Machine, limits: MachineLimits = MACHINE_LIMITS): string | null {
-  if (machine.loadPerCore > limits.maxLoadPerCore) return `held: load ${short(machine.loadPerCore)} per core (limit ${short(limits.maxLoadPerCore)})`;
+  const maxCpuBusy = limits.maxCpuBusy ?? MACHINE_LIMITS.maxCpuBusy;
+  if (machine.cpuBusy != null) {
+    if (machine.cpuBusy > maxCpuBusy) return `held: CPU ${percent(machine.cpuBusy)} busy (limit ${percent(maxCpuBusy)})`;
+  } else if (machine.loadPerCore > limits.maxLoadPerCore) return `held: load ${short(machine.loadPerCore)} per core (limit ${short(limits.maxLoadPerCore)})`;
   if (machine.freeMemory < limits.minFreeMemory) return `held: ${percent(machine.freeMemory)} memory free (limit ${percent(limits.minFreeMemory)})`;
   return null;
 }
@@ -128,7 +145,7 @@ function nowWords(now: WaitNow): string {
     case "label": return `labelled ${now.label}`;
     case "blockers": return `waits for ${refs(now.ids)}`;
     case "children": return `waits for its sub-issues (${refs(now.ids)})`;
-    case "lane": case "limit": case "hold": return now.text;
+    case "lane": case "area": case "limit": case "hold": return now.text;
     case "cap": return `the cap of ${now.cap} is reached`;
     case "machine-cap": return `the machine's cap of ${now.cap} is reached`;
   }
@@ -220,7 +237,9 @@ export function skipLabel(issue: Issue, skip: string[] = []): string | null {
 /** Decides which ready issues, and issues to plan, take the free places under the cap. Pure: it starts nothing. */
 export function planDispatch(input: DispatchInput): DispatchPlan {
   const live = new Set(input.live);
-  let free = Math.max(0, input.cap - live.size - (input.starting ?? 0));
+  const waiting = new Set((input.waiting ?? []).filter((id) => live.has(id)));
+  // Runs the owner answered may be back at work over the cap: nothing new starts until places are free again.
+  let free = Math.max(0, input.cap - (live.size - waiting.size) - (input.starting ?? 0));
   const held = input.machine ? heldReason(input.machine, input.limits) : null;
   const ready = new Set(input.ready.map((i) => i.id));
   const toPlan = (input.toPlan ?? []).filter((i) => !ready.has(i.id));
@@ -228,30 +247,59 @@ export function planDispatch(input: DispatchInput): DispatchPlan {
   const planning = new Set(plan.planning);
   // The lanes held now, and those the issues started on this pass take: two issues in one lane start one at a time.
   const holds = [...(input.lanes?.held ?? [])];
-  for (const issue of [...input.ready, ...toPlan].sort((a, b) => issueOrder(a.id, b.id))) {
-    const to = planning.has(issue.id) ? "plan" : "build";
+  // The builders at work, and those started on this pass: a build in one's area lets the other ready work go first.
+  const busy = [...(input.apart?.busy ?? [])];
+  const begin = (issue: Issue) => {
+    plan.start.push(issue);
+    free--;
+    if (planning.has(issue.id)) return;
+    if (input.lanes) for (const name of lanesOf(issue, input.lanes.lanes)) if (!holds.some((h) => h.name === name)) holds.push({ name, pr: null, issue: issue.id });
+    if (input.apart) busy.push({ issue: issue.id, areas: input.apart.areas[issue.id] ?? [] });
+  };
+  /** What holds the issue now, a free place aside: null when only a place could. */
+  const heldBy = (issue: Issue, to: Wait["to"]): WaitNow | null => {
     // Only building waits on other issues: a plan can be written in any order. What will hold the build is still said.
     const hold = buildHold(issue, input.unblock?.[issue.id]);
-    const then = to === "plan" ? { blockers: blockersOf(issue, input.unblock?.[issue.id]), children: childrenOf(issue) } : { blockers: [], children: [] };
     const lane = to === "plan" || !input.lanes ? null : laneWait(issue, input.lanes.lanes, holds);
     const skipped = skipLabel(issue, input.skipLabels);
-    const now: WaitNow | null = live.has(issue.id) ? { kind: "run" }
+    return live.has(issue.id) ? { kind: "run" }
       : skipped ? { kind: "label", label: skipped }
       : to === "build" && hold ? hold
       : lane ? { kind: "lane", text: lane }
       : input.limit ? { kind: "limit", text: input.limit }
       : held ? { kind: "hold", text: held }
-      : free === 0 ? { kind: "cap", cap: input.cap }
       : null;
-    if (now) {
-      const wait: Wait = { to, now, then };
-      plan.waiting.push({ issue, reason: waitWords(wait), wait });
-    } else {
-      plan.start.push(issue);
-      free--;
-      if (input.lanes && !planning.has(issue.id)) for (const name of lanesOf(issue, input.lanes.lanes)) if (!holds.some((h) => h.name === name)) holds.push({ name, pr: null, issue: issue.id });
+  };
+  const thenOf = (issue: Issue, to: Wait["to"]): Wait["then"] => (to === "plan" ? { blockers: blockersOf(issue, input.unblock?.[issue.id]), children: childrenOf(issue) } : { blockers: [], children: [] });
+  const wait = (issue: Issue, to: Wait["to"], now: WaitNow) => {
+    const w: Wait = { to, now, then: thenOf(issue, to) };
+    plan.waiting.push({ issue, reason: waitWords(w), wait: w });
+  };
+  /** The live builder in the issue's area, while the issue has not been passed over for too long. */
+  const crowd = (issue: Issue) => (input.apart && !waitedOut(issue.id, input.apart) ? crowdedBy(issue.id, input.apart.areas[issue.id] ?? [], busy) : null);
+  // First the issues no builder is near, oldest first; one in a builder's area is set aside until they have had their turn.
+  const aside: Issue[] = [];
+  const passed: Issue[] = [];
+  for (const issue of [...input.ready, ...toPlan].sort((a, b) => issueOrder(a.id, b.id))) {
+    const to = planning.has(issue.id) ? "plan" : "build";
+    const now: WaitNow | null = heldBy(issue, to) ?? (free === 0 ? { kind: "cap", cap: input.cap } : null);
+    if (now) wait(issue, to, now);
+    else if (to === "build" && crowd(issue)) aside.push(issue);
+    else {
+      begin(issue);
+      if (aside.length) passed.push(issue);
     }
   }
+  // Then those set aside take what places are left. One that other work went ahead of, and now has no place, says so.
+  for (const issue of aside) {
+    const now = heldBy(issue, "build");
+    const by = crowd(issue);
+    if (now) wait(issue, "build", now);
+    else if (free > 0) begin(issue);
+    else if (by && passed.some((p) => issueOrder(issue.id, p.id) < 0)) wait(issue, "build", { kind: "area", text: apartWords(by), by: by.issue });
+    else wait(issue, "build", { kind: "cap", cap: input.cap });
+  }
+  plan.waiting.sort((a, b) => issueOrder(a.issue.id, b.issue.id));
   return plan;
 }
 
@@ -262,7 +310,7 @@ export function emptyPlan(mode: Mode): DispatchPlan {
 
 export interface ProjectPlan {
   project: string;
-  /** Places the project holds now: its live runs and its starts still preparing. */
+  /** Places the project holds now: its live runs, but those waiting for the owner, and its starts still preparing. */
   live: number;
   /** Its own plan, under its own cap. */
   plan: DispatchPlan;
@@ -283,6 +331,25 @@ export interface ProjectPlan {
  */
 export function unservedPlaces(live: Run[], served: Set<string>): number {
   return new Set(live.filter((r) => !served.has(r.project)).map((r) => `${r.project}#${r.issue}`)).size;
+}
+
+/**
+ * The issues that hold a place under a cap, and those that hold none: one place per issue with a
+ * live run, but an issue whose live runs all wait for the owner (`Db.waitingRuns`). A run the owner
+ * answers is at work again and its issue holds its place again, over the cap when others started
+ * meanwhile: the answer is never held, new starts are until the count is back under the cap.
+ */
+export function placesOf(live: Run[], waiting: Run[]): { held: string[]; waiting: string[] } {
+  const idle = new Set(waiting.map((r) => r.id));
+  const key = (r: Run) => `${r.project}#${r.issue}`;
+  const held = new Set(live.filter((r) => !idle.has(r.id)).map(key));
+  const issues = (of: (r: Run) => boolean) => [...new Map(live.filter(of).map((r) => [key(r), r.issue])).values()];
+  return { held: issues((r) => held.has(key(r))), waiting: issues((r) => !held.has(key(r))) };
+}
+
+/** The places taken out of a cap, in words: `2 of 6 working, 4 waiting for you`. Those waiting for the owner hold none. */
+export function placesWords(working: number, cap: number, waiting = 0): string {
+  return `${working} of ${cap} working${waiting ? `, ${waiting} waiting for you` : ""}`;
 }
 
 export function shareCap(cap: number, projects: ProjectPlan[]): Map<string, DispatchPlan> {

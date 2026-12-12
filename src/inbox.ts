@@ -1,3 +1,4 @@
+import { RERUN_HELD } from "./core/base.ts";
 import { BY_HAND, DONE_BY_HAND, GRANT, SKIP_SECRET } from "./core/grants.ts";
 import { issueRef } from "./core/outcome.ts";
 import { type Card, LIVE, type Run } from "./core/types.ts";
@@ -186,7 +187,12 @@ function writtenItem(card: InboxCard): InboxItem {
       const choices = card.choices.map((c) => c.label);
       const options = choices.length ? `${choices.slice(0, -1).join(", ")}${choices.length > 1 ? ", or " : ""}${choices.at(-1)}` : asks;
       const about = card.issue ?? run?.issue;
-      const needs = `${options[0]!.toUpperCase()}${options.slice(1)}: nothing moves ${about ? issueRef(about) : "it"} until you do.`;
+      // The red base's card asks for nothing: its pull requests go on once the base is green, and its one choice only asks sooner.
+      const onBase = !about && choices.length === 1 && choices[0] === RERUN_HELD;
+      // The question on unqueued blockers is on no issue: it covers every issue those hold up.
+      const needs = onBase
+        ? `${options[0]!.toUpperCase()}${options.slice(1)} now, or leave it: they go on by themselves once the base is green.`
+        :`${options[0]!.toUpperCase()}${options.slice(1)}: ${about ? `nothing moves ${issueRef(about)}` : "nothing there moves"} until you do.`;
       return { ...base, group: "decisions", what: words(asks.split(". ")[0]!), needs, dismiss: "dismiss: leave it waiting", takesText: card.choices.some((c) => c.takesText) };
     }
     case "task":

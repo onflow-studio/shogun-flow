@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { AUTO_ACCEPT_MS, autoAccepts, BODY_MAX, BRIEFING_MAX, fileRefusal, GOAL_MAX, moveLine, moveWords, parseBriefing, parseGoal, parseProposals, proposalCardText, proposalsByIssue, TITLE_MAX, withoutProposals, withRank } from "../src/core/proposals.ts";
+import { AUTO_ACCEPT_MS, autoAccepts, lapsed, movedOn, sameIssue, SUGGESTION_LAPSE_MS, BODY_MAX, BRIEFING_MAX, fileRefusal, GOAL_MAX, moveLine, moveWords, parseBriefing, parseGoal, parseProposals, proposalCardText, proposalsByIssue, TITLE_MAX, withoutProposals, withRank } from "../src/core/proposals.ts";
 
 describe("the product manager's proposals", () => {
   it("reads the PROPOSE lines of a report, in every form, one per issue", () => {
@@ -138,6 +138,24 @@ describe("the product manager's proposals", () => {
     expect(autoAccepts({ move: "next" }, old, (pattern) => pattern === "proposal: next", now)).toBe(false);
     expect(autoAccepts({ move: "later" }, old, (pattern) => pattern === "proposal: next", now)).toBe(true);
     for (const move of ["wont-do", "duplicate", "split"] as const) expect(autoAccepts({ move }, old, never, now)).toBe(false);
+  });
+
+  it("lets an open suggestion lapse once it has waited two weeks", () => {
+    expect(SUGGESTION_LAPSE_MS).toBe(14 * 86_400_000);
+    expect(lapsed({ ts: 1000 }, 1000 + SUGGESTION_LAPSE_MS - 1)).toBe(false);
+    expect(lapsed({ ts: 1000 }, 1000 + SUGGESTION_LAPSE_MS)).toBe(true);
+    // One whose issue moved on without it lapses too, said why.
+    expect(movedOn("ENG-12", { closed: false, merged: false, live: false })).toBeNull();
+    expect(movedOn("ENG-12", { closed: true, merged: false, live: false })).toBe("ENG-12 is closed");
+    expect(movedOn("12", { closed: true, merged: true, live: false })).toBe("#12 is merged");
+    expect(movedOn("12", { closed: false, merged: false, live: true })).toBe("a run works on #12");
+    // A new proposal replaces the open suggestion on its issue: by its key, or by the card's own issue when its proposal was lost.
+    const later = { move: "later" as const, issue: "ENG-12" };
+    expect(sameIssue({ issue: "ENG-12", key: "ENG-12" }, later)).toBe(true);
+    expect(sameIssue({ issue: "eng-12", key: null }, later)).toBe(true);
+    expect(sameIssue({ issue: "ENG-13", key: "ENG-13" }, later)).toBe(false);
+    expect(sameIssue({ issue: null, key: "file:add a changelog" }, { move: "file", issue: "", title: "Add a changelog" })).toBe(true);
+    expect(sameIssue({ issue: null, key: "file:add a changelog" }, later)).toBe(false);
   });
 
   it("groups the open proposals by issue for the Planning page, leaving HR's own out", () => {

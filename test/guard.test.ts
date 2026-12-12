@@ -155,6 +155,17 @@ describe("the guard reads a command as bash does", () => {
     for (const [cmd, why] of PAYLOADS) expect(refusal(cmd, run), cmd).toBe(why);
   });
 
+  it("lets a session that only reads GitHub read, and refuses every gh command that writes and a commit", () => {
+    const reads = { ...run, readOnly: true, ghReads: true };
+    const READS = "this session only reads GitHub: gh pr view, checks and diff, gh run list and view, gh issue view, and gh api GETs";
+    for (const cmd of ["gh pr view 4 --repo acme/widgets --comments", "gh pr checks 4", "gh pr diff 4", "gh pr list", "gh run list --branch main --limit 5", "gh run view 123 --log-failed", "gh issue view 7 --comments", "gh api repos/acme/widgets/pulls/4/commits", "gh api -X GET repos/acme/widgets/commits -f sha=main", "gh api graphql -f query='query { viewer { login } }'", "git log --oneline -5", "git diff main...HEAD"]) expect(refusal(cmd, reads), cmd).toBeNull();
+    for (const cmd of ["gh pr comment 4 --body hi", "gh pr review 4 --comment -b hi", "gh pr close 4", "gh pr edit 4 --title x", "gh pr create --fill", "gh pr ready 4", "gh issue comment 7 --body hi", "gh issue create --title x --body y", "gh issue edit 7 --body y", "gh run rerun 123", "gh api repos/acme/widgets/issues/7/comments -f body=hi", "gh api -X POST repos/acme/widgets/issues/7/comments -f body=hi", "gh api graphql -f query='mutation { addComment(input: {subjectId: \"x\", body: \"y\"}) { clientMutationId } }'"]) expect(refusal(cmd, reads), cmd).toBe(READS);
+    expect(refusal("git commit --allow-empty -m x", reads)).toBe("this session only reads: committing is refused");
+    expect(refusal("git push origin HEAD", reads)).toBe("this session only reads: pushing is refused");
+    // A run's own session keeps what it had.
+    expect(refusal("gh pr comment 4 --body hi", run)).toBeNull();
+  });
+
   it("refuses pushing from a session that only reads, however quoted", () => {
     expect(refusal("git p''ush origin shogun/1-x", { ...run, readOnly: true })).toBe("this session only reads: pushing is refused");
   });

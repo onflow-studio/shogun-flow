@@ -184,6 +184,57 @@ button.ix-item[aria-current="true"]:hover {
   color: var(--color-muted);
 }
 
+/* Decided for you: the CTO's decisions, each opening on why and on the owner's own answer to overrule it. */
+.ix-decided[data-overruled] .ix-kind {
+  color: var(--color-warning);
+}
+.ix-decided-body {
+  padding: 2px 14px 14px;
+  font-size: 13px;
+  line-height: 1.45;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.ix-decided-body dl {
+  margin: 0;
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 4px 12px;
+}
+.ix-decided-body dt {
+  color: var(--color-muted);
+}
+.ix-decided-body dd {
+  margin: 0;
+  color: var(--color-text);
+  overflow-wrap: anywhere;
+}
+.ix-decided-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.ix-decided-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.ix-decided-form .ix-b2 {
+  font-size: 13px;
+  padding: 7px 12px;
+}
+.ix-decided-choices .ix-b2[aria-pressed="true"] {
+  border-color: var(--color-accent);
+}
+.ix-decided-said {
+  margin: 0;
+  color: var(--color-muted);
+}
+.ix-decided-said[data-late] {
+  color: var(--color-warning);
+}
+
 /* ---- the open item ---- */
 .ix-detail {
   overflow-y: auto;

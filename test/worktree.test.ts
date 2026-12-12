@@ -39,6 +39,41 @@ describe("a worktree", () => {
     expect(existsSync(join(dir, "health.ts"))).toBe(true);
   });
 
+  it("lends a shared reading checkout, detached at what is asked, moved before each use and never a run's", async () => {
+    const dir = await workspace.prepare("7", BRANCH);
+    writeFileSync(join(dir, "health.ts"), "export const ok = true;\n");
+    git(dir, "add", "health.ts");
+    git(dir, "commit", "--quiet", "-m", "health");
+    const head = git(dir, "rev-parse", "HEAD").trim();
+    const main = git(repo, "rev-parse", "main").trim();
+    // The commit asked for, without touching the run's own worktree or its branch.
+    const read = await workspace.reading("cto", { sha: head, pr: 41, branch: BRANCH });
+    expect(read).toEqual({ dir: join(repo, ".shogun", "worktrees", ".reading-cto"), at: head, wanted: true });
+    expect(existsSync(join(read!.dir, "health.ts"))).toBe(true);
+    expect(existsSync(join(read!.dir, "node_modules"))).toBe(false);
+    expect(git(read!.dir, "rev-parse", "--abbrev-ref", "HEAD").trim()).toBe("HEAD");
+    expect(git(dir, "rev-parse", "--abbrev-ref", "HEAD").trim()).toBe(BRANCH);
+    // What a session left in it goes, and the same folder moves to the base branch's tip for a card on no run.
+    writeFileSync(join(read!.dir, "left-behind.txt"), "x");
+    writeFileSync(join(read!.dir, "README.md"), "changed\n");
+    const base = await workspace.reading("cto", {});
+    expect(base).toEqual({ dir: read!.dir, at: main, wanted: true });
+    expect(existsSync(join(base!.dir, "health.ts"))).toBe(false);
+    expect(existsSync(join(base!.dir, "left-behind.txt"))).toBe(false);
+    expect(readFileSync(join(base!.dir, "README.md"), "utf8")).toBe("widgets\n");
+    // A branch by name; a commit the repository does not have falls back to the branch, and says it is not what was asked.
+    expect(await workspace.reading("cto", { branch: BRANCH })).toMatchObject({ at: head, wanted: true });
+    expect(await workspace.reading("cto", { sha: "0123456789abcdef0123456789abcdef01234567", branch: BRANCH })).toMatchObject({ at: head, wanted: false });
+    expect(await workspace.reading("cto", { sha: "0123456789abcdef0123456789abcdef01234567", branch: "gone" })).toMatchObject({ at: main, wanted: false });
+    // Triage has its own; neither is listed among the runs' worktrees, and the sweep drops both.
+    expect((await workspace.reading("triage", { branch: BRANCH }))!.dir).toBe(join(repo, ".shogun", "worktrees", ".reading-triage"));
+    expect((await workspace.list()).map((w) => w.name)).toEqual(["issue-7"]);
+    await expect(workspace.reading("../x", {})).rejects.toThrow("not a reading checkout's name");
+    expect(await workspace.dropReading()).toEqual(["removed .shogun/worktrees/.reading-cto", "removed .shogun/worktrees/.reading-triage"]);
+    expect(existsSync(read!.dir)).toBe(false);
+    expect((await workspace.reading("cto", {}))!.at).toBe(main);
+  });
+
   it("is not reused on another branch", async () => {
     const dir = await workspace.prepare("7", BRANCH);
     git(dir, "checkout", "--quiet", "-b", "elsewhere");

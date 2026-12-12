@@ -50,6 +50,26 @@ export interface PrState {
   files: string[] | null;
   /** The names of its checks that fail; left out when the code host does not name them. */
   failed?: string[];
+  /** The names of its checks that have not finished; left out when the code host does not name them. */
+  pending?: string[];
+  /** Its commits, oldest first, when the code host lists them (the last hundred at most). */
+  commits?: PrCommit[];
+}
+
+/** One commit of a pull request. */
+export interface PrCommit {
+  sha: string;
+  /** When it was made; null when the code host cannot say. */
+  at: number | null;
+  /** Its message's first line. */
+  subject: string;
+}
+
+/** One comment on a pull request: a conversation comment or a review's own text. */
+export interface PrComment {
+  by: string;
+  at: number | null;
+  text: string;
 }
 
 /** The base branch's checks at its head: what a red pull request is compared with. */
@@ -80,6 +100,8 @@ export interface BaseChecks {
   checks: Checks;
   /** The names of the checks that fail there. */
   failed: string[];
+  /** The names of the checks that finished there, whatever their verdict; unset when the code host cannot say. */
+  done?: string[];
   /** The commit's address, for the fixer's prompt. */
   url: string;
 }
@@ -89,6 +111,8 @@ export type MergeMethod = "squash" | "merge" | "rebase";
 /** Where work comes from and where its status goes. Issues are named by their `id`. */
 export interface Tracker {
   readonly kind: string;
+  /** A sign of activity on the project (a run at work, the owner on its page, a hook): a tracker that reads a quiet project less often reads this one at its usual pace again. */
+  active?(): void;
   /** Makes what the tracker needs (labels); returns what it created. */
   setup(): Promise<string[]>;
   /** Issues marked ready, oldest first, each with what it waits for (`blockedBy`, `openChildren`) when the tracker knows. */
@@ -150,6 +174,8 @@ export interface Tracker {
 /** Where the code and its pull requests live. */
 export interface CodeHost {
   readonly kind: string;
+  /** A sign of activity (an agent's hook, the owner's click): what a pass just read of a pull request is read again. */
+  active?(): void;
   repoInfo(): Promise<{ slug: string; baseBranch: string }>;
   /** Makes what the code host needs (the hold label); returns what it created. */
   setup(): Promise<string[]>;
@@ -166,6 +192,8 @@ export interface CodeHost {
    * Throws with the reason when it refuses (a conflict, nothing to update).
    */
   updateBranch(pr: number, head: string): Promise<void>;
+  /** The pull request's last comments and reviews' own words, oldest first, `limit` at most; one read. Left out, nobody reads them for a session. */
+  prComments?(pr: number, limit: number): Promise<PrComment[]>;
   /** Whether the base branch has commits that `head`, the pull request's head, does not: what passed its checks was not tested against the base as it is now. */
   behind(pr: number, head: string): Promise<boolean>;
   /** The files of the pull request's own diff that the commits from `from` to `to` change. */
@@ -202,6 +230,10 @@ export interface CodeHost {
   deployJobs?(runId: number): Promise<DeployJob[]>;
   /** Starts a workflow run again (a failed deploy), or only its failed jobs; throws with the reason when the code host refuses. */
   rerunWorkflow?(runId: number, failedOnly?: boolean): Promise<void>;
+  /** Opens a pull request from a branch on the remote into `base` (a merge train's); throws with the reason when the code host refuses. Left out, no train runs. */
+  openPr?(o: { branch: string; base: string; title: string; body: string }): Promise<{ number: number; url: string }>;
+  /** Closes a pull request without merging it, with a comment saying why (one whose commits reached the base on a merge train). */
+  closePr?(pr: number, comment: string): Promise<void>;
 }
 
 /** Where a run happens. */
@@ -231,6 +263,24 @@ export interface Workspace {
   list?(): Promise<Array<{ name: string; dir: string }>>;
   /** Drops a checkout by its name, whatever it holds; the note says what happened. */
   remove?(name: string): Promise<string>;
+  /**
+   * A shared checkout to read from, never a run's: one per `name` (`cto`, `triage`), detached, moved
+   * to `want` before each use: the commit when the repository has it, else the branch's tip on
+   * origin, else the base branch's. A fetch that fails falls back to what the repository has. Null
+   * when no checkout could be made; `wanted` is false when it is not at what was asked.
+   */
+  reading?(name: string, want: { sha?: string | null; branch?: string | null; pr?: number | null }): Promise<ReadingCheckout | null>;
+  /** Drops the reading checkouts, which are made again on their next use; the notes say what happened. */
+  dropReading?(): Promise<string[]>;
+}
+
+/** A shared reading checkout as it stands (`Workspace.reading`). */
+export interface ReadingCheckout {
+  dir: string;
+  /** The commit it is at; null when it cannot be told. */
+  at: string | null;
+  /** Whether it is at the commit or branch asked for; false on the base branch's tip or on what it held before. */
+  wanted: boolean;
 }
 
 export interface AskQuestion {
@@ -291,6 +341,8 @@ export interface LaunchRequest {
   /** The effort the session runs at, in the agent's own words (Claude Code's `--effort`, Codex's `model_reasoning_effort`); null or left out, the agent's default. */
   effort?: string | null;
   env: Record<string, string>;
+  /** Variables the session starts with only where its environment does not set them already (`defaultLines`): the cap on its test runners' workers. */
+  envDefaults?: Record<string, string>;
   /** The shell command that forwards one of the agent's events to the daemon. */
   hookCommand(event: string): string;
   /** The shell command that vets a shell command before the agent runs it. */
@@ -605,6 +657,9 @@ export interface TokenStats extends Usage {
  */
 export type CardKind = "ask" | "permission" | "screen" | "idle" | "blocked" | "report" | "plan" | "failed" | "proposal" | "suggestion" | "stuck" | "task";
 
+/** The cards a run stands still on until the owner answers: with one open, a run not at work holds no place under a cap (`Db.waitingRuns`). */
+export const OWNER_WAITS: CardKind[] = ["ask", "permission", "screen", "idle", "blocked", "plan", "stuck"];
+
 /**
  * What triage made of a card: `handled` (answered on the owner's behalf), `question` (rewritten as
  * one plain question), `note` (closed, a line on the board), `waits` (closed, the issue parked on the
@@ -658,6 +713,74 @@ export interface Card {
   pattern?: string | null;
   /** The owner snoozed it: out of the inbox, the counts and the phone until then, back as new after. Null otherwise. */
   snoozed_until?: number | null;
+  /** What the CTO made of it (`src/core/cto.ts`); null when the CTO never read it. */
+  cto?: CtoRecord | null;
+  /** What the verifier made of the checks a merge left (`src/core/verifier.ts`); null when it never took the card. */
+  verify?: VerifyRecord | null;
+}
+
+/** One check a merge left, as the verifier classified it and the gate (`checkVerify`) let it stand. */
+export interface VerifiedCheck {
+  /** The check as the builder wrote it. */
+  check: string;
+  /** `done`: it ran and passed, with the evidence; `failed`: it ran and did not, with what was seen; `yours`: only a person can do it. */
+  status: "done" | "failed" | "yours";
+  /** The command it ran, for `done` and `failed`. */
+  command?: string;
+  /** The lines of its output that prove it. */
+  lines?: string[];
+  /** What it saw, for `failed`. */
+  saw?: string;
+  /** Why it is the owner's, for `yours`. */
+  why?: string;
+}
+
+/**
+ * The verifier's reading of a follow-up card, kept on it. `waiting`: in the project's line; `running`:
+ * its session is at work; `done`: every check passed and the card closed itself; `failed`: a check
+ * failed and the card went to the owner rewritten; `yours`: what is left is the owner's alone;
+ * `error`: the verifier itself failed and the card went to the owner as written (`why`).
+ */
+export interface VerifyRecord {
+  state: "waiting" | "running" | "done" | "failed" | "yours" | "error";
+  by: "verifier";
+  at: number;
+  /** The commit of the base branch the checks ran at. */
+  commit?: string | null;
+  checks?: VerifiedCheck[];
+  why?: string;
+  /** The session's tokens. */
+  tokens?: Usage;
+}
+
+/**
+ * The CTO's reading of a card, kept on it: `decided` (it answered as the owner's click would),
+ * `waits` (it parked the issue on other work), `note` (it closed the card with a line), `escalated`
+ * (the card went to the owner, with why) or `failed` (no verdict: the card went to the owner as it
+ * was). The first three are decisions made for the owner: the board lists them, and `overruled` is
+ * the owner's own answer given after.
+ */
+export interface CtoRecord {
+  /** `skipped`: never read, the gate (`decidable`) kept it for the owner; `why` says which rule. */
+  verdict: "decided" | "waits" | "note" | "escalated" | "failed" | "skipped";
+  by: "cto";
+  at: number;
+  /** One sentence for the board and the digest. */
+  line: string;
+  why: string;
+  /** What it looked at before deciding. */
+  checked: string[];
+  confidence?: string;
+  /** What was done: the choice picked, the words told to the session, or what it waits for. */
+  answer?: string | null;
+  /** The line an escalation would not cross. */
+  crosses?: string;
+  /** A change of scope it proposes to the owner; never applied. */
+  scope?: string;
+  /** The session's tokens. */
+  tokens?: Usage;
+  /** The owner's own answer, given after the decision: whether a live run was told, or why it was too late to change anything. */
+  overruled?: { answer: string; at: number; sent: boolean; late: string | null };
 }
 
 /**

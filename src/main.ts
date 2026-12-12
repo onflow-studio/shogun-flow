@@ -7,14 +7,18 @@ import { createInterface } from "node:readline/promises";
 import { agentDifferences, agentsInUse } from "./adapters/agents.ts";
 import { ntfySetup, phoneConfig } from "./adapters/ntfy.ts";
 import { makeCodeHost, makeTracker } from "./adapters/trackers.ts";
-import { printChecks, repoRoot, runChecks, withBedrockNote } from "./checks.ts";
-import { ensureDataDir, loadConfig, saveConfig, type Config } from "./config.ts";
+import { ctoCheck, printChecks, repoRoot, runChecks, withBedrockNote } from "./checks.ts";
+import { ensureDataDir, loadConfig, rolesOff, saveConfig, type Config } from "./config.ts";
+import { makeAgents } from "./adapters/agents.ts";
+import { baseAgent } from "./core/auto.ts";
 import { Db } from "./core/db.ts";
 import { loadRoles, type Role, triggerText } from "./core/roles.ts";
 import { addExample, listExamples } from "./examples.ts";
-import { addProject, type HomeConfig, HomeConfigSchema, homePaths, loadHome, removeProject, saveHome } from "./home.ts";
+import { addProject, ctoOf, type HomeConfig, HomeConfigSchema, homePaths, loadHome, removeProject, saveHome } from "./home.ts";
 import { BUILT_IN_ROLES, EXAMPLE_ROLES, packageVersion, PKG_ROOT, repoPaths } from "./paths.ts";
 import { tailLog } from "./log.ts";
+import { logCheck } from "./log-rotate.ts";
+import { type ModelSets, roleModelsCheck } from "./core/role-models.ts";
 import { lastProbe, probeCheck } from "./probe.ts";
 import { secretStore } from "./secrets.ts";
 import { installService, SERVICE_ENV, serviceLine, serviceStatus, uninstallService } from "./service.ts";
@@ -22,6 +26,7 @@ import { linkFromDaemon, moveHint, noteToDaemon, oldDaemon, reloadDaemon, runnin
 import { REMOTE_KINDS, REMOTE_LAST, type RemoteLast, remoteInstructions, remoteLine } from "./remote.ts";
 import { BOARD_KEY_MS, TOKEN_HEADER } from "./token.ts";
 import { loopLine } from "./core/loops.ts";
+import { PassCancelled } from "./core/pass.ts";
 import { accountTable, accountViews, type AccountView, NO_USAGE } from "./core/accounts.ts";
 import { bedrockReady } from "./core/bedrock-ready.ts";
 import { bedrockLaunchModel } from "./core/tiers.ts";
@@ -97,13 +102,24 @@ async function configOf(cwd: string): Promise<{ repo: string; config: Config } |
 /** The agents the repository's setup runs on; Claude Code before there is one, or while its config does not read. */
 async function agentKinds(cwd: string): Promise<string[]> {
   const found = await configOf(cwd);
-  return found ? agentsInUse(found.config.agent.kind, loadRoles(BUILT_IN_ROLES, repoPaths(found.repo).roles)) : ["claude"];
+  return found ? agentsInUse(found.config.agent.kind, loadRoles(BUILT_IN_ROLES, repoPaths(found.repo).roles, modelSets(found.config))) : ["claude"];
 }
 
 /** The repository's roles, for the checks of the models they name; none while its config does not read. */
 async function rolesAt(cwd: string): Promise<Role[]> {
   const found = await configOf(cwd);
-  return found ? loadRoles(BUILT_IN_ROLES, repoPaths(found.repo).roles) : [];
+  return found ? loadRoles(BUILT_IN_ROLES, repoPaths(found.repo).roles, modelSets(found.config)) : [];
+}
+
+/** What the project's and the machine's configs set per role; the machine's left out while its file does not read. */
+function modelSets(config: Config | undefined): ModelSets {
+  let machine: ModelSets["machine"];
+  try {
+    machine = loadHome().roles;
+  } catch {
+    machine = undefined;
+  }
+  return { project: config?.roles.overrides, machine };
 }
 
 /** Runs the checks and stops when one fails; returns the repository's root. */
@@ -187,6 +203,11 @@ what each pass decides is in ${homePaths().log} (shogun-flow status shows its la
   };
   process.on("SIGINT", stop);
   process.on("SIGTERM", stop);
+  // What a pass the watchdog cancelled left unawaited ends with `PassCancelled`: never the daemon's end. Any other rejection ends it, as before.
+  process.on("unhandledRejection", (e) => {
+    if (e instanceof PassCancelled) return;
+    throw e;
+  });
 }
 
 /** Stops the running daemon through its file and waits for it to go; its runs go on in tmux. */
@@ -280,6 +301,14 @@ export async function main(args: string[]): Promise<void> {
       const reason = await bedrockReady(account.aws, model);
       checks.push({ name: `bedrock ${account.name}`, ok: reason == null, detail: reason ?? `${account.aws.profile} in ${account.aws.region}: profile and model answer` });
     }
+    {
+      const roles = await rolesAt(process.cwd());
+      const agents = makeAgents();
+      const base = config ? baseAgent(config.agent.kind) : "claude";
+      checks.push(ctoCheck(ctoOf(loadHome()).on, roles, config ? rolesOff(config, roles) : [], (agent) => !!(agents as Record<string, { oneShotLaunch?: unknown }>)[agent ?? base]?.oneShotLaunch));
+    }
+    if (config) checks.push(roleModelsCheck(await rolesAt(process.cwd()), modelSets(config)));
+    checks.push(logCheck(homePaths().log));
     const repo = await repoRoot(process.cwd());
     if (repo) {
       try {

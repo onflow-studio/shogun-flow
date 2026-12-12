@@ -14,7 +14,7 @@ model: (optional) the model, as the agent names it
 agent: (optional) claude or codex; the project's agent when left out
 ---
 
-The prompt. It may use {{issue}}, {{number}}, {{title}}, {{body}}, {{url}}, {{repo}}, {{branch}}, {{base}}, {{pr}}, {{ask}}, {{lanes}}, {{stack}}, how the issue is read, written and split in its tracker ({{reading}}, {{writing}} and {{splitting}}, for a planner) and, for a builder, {{lane}}; a role on cards (`on: card`, triage) also {{card}}, {{feed}}, {{message}}, {{checks}}, {{answers}} and {{rules}}; a role on an event (`on: on deploy.failed`) {{event}}, one with `only:` {{issues}}, and a role on the project (a schedule or an event) {{goal}}.
+The prompt. It may use {{issue}}, {{number}}, {{title}}, {{body}}, {{url}}, {{repo}}, {{branch}}, {{base}}, {{pr}}, {{ask}}, {{lanes}}, {{stack}}, how the issue is read, written and split in its tracker ({{reading}}, {{writing}} and {{splitting}}, for a planner) and, for a builder, {{lane}}; a role on cards (`on: card`, triage) also {{card}}, {{feed}}, {{message}}, {{checks}}, {{refs}}, {{answers}} and {{rules}}; the role on escalations (`on: escalation`, the CTO) those and {{escalation}} and {{decisions}}; a role on an event (`on: on deploy.failed`) {{event}}, one with `only:` {{issues}}, and a role on the project (a schedule or an event) {{goal}}.
 ```
 
 `on:` says when the role runs, a place in the pipeline or a schedule:

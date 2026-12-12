@@ -2,6 +2,7 @@
 // attached from any terminal.
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { PassCancelled, passWait } from "../core/pass.ts";
 import type { Sessions, Typing } from "../core/types.ts";
 
 const pexec = promisify(execFile);
@@ -37,7 +38,8 @@ export class Tmux implements Sessions {
   constructor(readonly socket: string) {}
 
   private async t(args: string[]): Promise<string> {
-    const { stdout } = await pexec("tmux", ["-L", this.socket, ...args], { timeout: 10_000 });
+    // In a loop's pass the watchdog gave up on, the call is killed and `PassCancelled` ends the pass there.
+    const { stdout } = await passWait(`tmux ${args[0]}`, (signal) => pexec("tmux", ["-L", this.socket, ...args], { timeout: 10_000, signal }));
     return stdout;
   }
 
@@ -63,7 +65,11 @@ export class Tmux implements Sessions {
   }
 
   async capture(name: string, lines = 40): Promise<string> {
-    return this.t(["capture-pane", "-p", "-J", "-t", name, "-S", `-${lines}`]).catch(() => "");
+    return this.t(["capture-pane", "-p", "-J", "-t", name, "-S", `-${lines}`]).catch((e) => {
+      // A read killed with its pass is not an empty screen.
+      if (e instanceof PassCancelled) throw e;
+      return "";
+    });
   }
 
   async sendText(name: string, text: string, typing?: Typing): Promise<void> {

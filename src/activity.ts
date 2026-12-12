@@ -21,15 +21,15 @@ export const KIND_NAMES: Record<ActivityKind, string> = {
  * The daemon's events an owner wants to see on day 30: the machine slept, the service installed or removed, a new
  * version started, a sweep, the sandbox probe. They show under "everything" and under daemon alike.
  */
-export const DAEMON_SHOWN = ["digest", "digest.failed", "machine.slept", "service.installed", "service.removed", "version.started", "sweep", "sweep.reaped", "worktree.removed", "loop.restarted", "runs.closed", "runs.close-failed", "sandbox.probe", "sandbox.probe-open", "sandbox.probe-failed"];
+export const DAEMON_SHOWN = ["digest", "digest.failed", "machine.slept", "service.installed", "service.removed", "version.started", "sweep", "sweep.reaped", "worktree.removed", "loop.restarted", "github.paused", "github.resumed", "runs.closed", "runs.close-failed", "sandbox.probe", "sandbox.probe-open", "sandbox.probe-failed"];
 
 /** What "everything" leaves out: the daemon's own plumbing, shown only under its chip. */
 export const PLUMBING = { types: ["project.serve", "spool.read", "cleanup", "import"], prefixes: [] as string[] };
 
 /** The event types of every kind but runs: the types named, and every type that starts with a prefix. Runs is the rest. */
 export const KIND_TYPES: Record<Exclude<ActivityKind, "runs">, { types: string[]; prefixes: string[] }> = {
-  prs: { types: ["pr", "fix.conflict", "fix.update", "fix.fresh", "fix.base", "checks.wait", "blocked.pr", "fix.first"], prefixes: ["pr.", "merge.", "base.", "checks.rerun"] },
-  cards: { types: ["card", "answer", "permission", "secret.skipped"], prefixes: ["card.", "notify.", "triage.", "park.", "proposal."] },
+  prs: { types: ["pr", "fix.conflict", "fix.update", "fix.fresh", "fix.base", "checks.wait", "blocked.pr", "fix.first"], prefixes: ["pr.", "merge.", "base.", "checks.rerun", "train."] },
+  cards: { types: ["card", "answer", "permission", "secret.skipped"], prefixes: ["card.", "notify.", "triage.", "park.", "proposal.", "verify."] },
   settings: { types: ["settings", "host.allowed", "secret.granted", "secret.revoked", "mode", "setup", "env", "machine", "secret", "phone.test", "project.add", "project.order", "project.team", "project.reserve", "account.add", "account.remove", "account.pin", "board.linked", "role.add", "role.change", "role.remove"], prefixes: ["settings.", "hr.", "pm.", "owner.note", "remote."] },
   labels: { types: ["tracker", "issue.opened", "issue.comment"], prefixes: ["tracker.", "issues."] },
   daemon: { types: [...PLUMBING.types, ...DAEMON_SHOWN], prefixes: PLUMBING.prefixes },
@@ -65,6 +65,17 @@ const TYPE_NAMES: Record<string, string> = {
   "merge.held": "left to owner",
   "merge.failed": "not merged",
   "merge.refused": "merge refused",
+  "train.formed": "train formed",
+  "train.green": "train green",
+  "train.merged": "train merged",
+  "train.red": "train red",
+  "train.rerun": "train checked again",
+  "train.split": "train split",
+  "train.left": "left the train",
+  "train.held": "train waits for base",
+  "train.stale": "train formed again",
+  "train.stuck": "train stopped",
+  "train.blamed": "red alone on a train",
 };
 
 export const typeName = (type: string): string => TYPE_NAMES[type] ?? type;

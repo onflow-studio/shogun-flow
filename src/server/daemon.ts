@@ -9,38 +9,46 @@ import { AGENT_KINDS, type AgentKind, agentsInUse, makeAgents } from "../adapter
 import { agentKinds, baseAgent } from "../core/auto.ts";
 import { type ClaudeAgent, ownerScript, sandboxFingerprint } from "../adapters/claude.ts";
 import { onPath, shq } from "../adapters/exec.ts";
-import { machineGauge } from "../adapters/machine.ts";
+import { machineGauge, workCores } from "../adapters/machine.ts";
 import { Phone, phoneConfig } from "../adapters/ntfy.ts";
 import { Tmux } from "../adapters/tmux.ts";
 import { makeCodeHost, makeTracker } from "../adapters/trackers.ts";
+import { githubGate } from "../adapters/gh-backoff.ts";
 import { endProcess, listProcesses } from "../adapters/processes.ts";
 import { WorktreeWorkspace } from "../adapters/worktree.ts";
+import { GitTrainYard } from "../adapters/train-yard.ts";
 import { baseAttribution } from "../adapters/attribution.ts";
 import { attributionOf } from "../core/attribution.ts";
-import { LoopHealth } from "../core/loops.ts";
+import { LoopHealth, stuckLine } from "../core/loops.ts";
+import { apart, inPass, Pass, PassCancelled, passStep } from "../core/pass.ts";
 import { SleepWatch } from "../core/clock.ts";
 import { deploySource, ensureDataDir, loadConfig, rolesOff } from "../config.ts";
 import { Db } from "../core/db.ts";
 import { HrChat, PmChat } from "../core/hr.ts";
-import { emptyPlan, heldReason, partsOn, planDispatch, shareCap, unservedPlaces, type Mode, type ProjectPlan, stuckOn } from "../core/dispatcher.ts";
+import { emptyPlan, heldReason, partsOn, placesOf, planDispatch, shareCap, unservedPlaces, type Mode, type ProjectPlan, stuckOn } from "../core/dispatcher.ts";
 import { type Account, type AccountState, accountViews, anyOpen, atCap, dispatchPool, headroomOf, nextReset, readSamples, readUsage, reported, samplesKey, used5Of, used7Of, usageChanged, usageKey, withSample } from "../core/accounts.ts";
 import { bedrockSpend } from "../core/bedrock.ts";
 import { SAMPLE_MS, sampleOf } from "../core/metrics.ts";
+import { workerCap, workerEnv } from "../core/workers.ts";
 import { pullDecision, pullTarget, rankNext, type PullInput } from "../core/pull.ts";
 import { skipLabel } from "../core/dispatcher.ts";
 import type { Agent, Issue } from "../core/types.ts";
 import { auditIssues, issueFlags, newIssue } from "../audit.ts";
 import { pmBrief } from "../whatsnext.ts";
-import { DIGEST_AT_SETTING, DIGEST_SLOT_SETTING, DIGEST_WINDOW_MS, digestDue, digestEventText, type DigestStall, digestText, digestView } from "../digest.ts";
+import { DECISIONS_AT_SETTING, DECISIONS_SLOT_SETTING, DECISIONS_WINDOW_MS, decisionLines, decisionsDue, DIGEST_AT_SETTING, DIGEST_SLOT_SETTING, DIGEST_WINDOW_MS, digestDue, digestEventText, type DigestLine, type DigestStall, digestText, digestView } from "../digest.ts";
+import { scoreLines } from "../core/scorecard.ts";
+import { scorecardOf } from "../scorecard.ts";
+import { apartFor, noteApart, TouchedCache } from "../apart.ts";
+import type { Apart } from "../core/areas.ts";
 import { limitLine, limitsByAgent, type LimitState } from "../core/limit.ts";
 import { issueRef } from "../core/outcome.ts";
 import { loadRoles, rolesAt } from "../core/roles.ts";
 import { RunManager } from "../core/runs.ts";
-import { aliveDaemon, balanceOf, homePaths, loadHome, saveHome } from "../home.ts";
+import { aliveDaemon, balanceOf, ctoOf, homePaths, loadHome, saveHome } from "../home.ts";
 import { freeHue, slugHash } from "../hues.ts";
 import { envFileLaunch, envFilePath } from "../envfile.ts";
 import { projectGrants } from "../grants.ts";
-import { dispatchLine, eventLine, FileLog, type Log } from "../log.ts";
+import { dispatchLine, eventLine, FileLog, isQuiet, type Log } from "../log.ts";
 import { BUILT_IN_ROLES, GUARD_BIN, HOOK_BIN, HR_BIN, HR_PROMPT, ISSUE_BIN, packageVersion, PM_PROMPT, repoPaths, SECRET_BIN, STATUS_BIN } from "../paths.ts";
 import { fileToolChecks, probeSession, SandboxProbe } from "../probe.ts";
 import { SECRET_NAMES } from "../secretfiles.ts";
@@ -57,8 +65,10 @@ const MONITOR_SEC = 15;
 const MEASURE_SEC = 10;
 /** How often the dispatcher asks whether a project's interval has passed. */
 const TICK_SEC = 5;
-/** A dispatch pass running this long is stuck; its starts are awaited one after the other. */
+/** A dispatch pass with no progress for this long is stuck: a start waits on one command (a fetch, a submodule) for minutes. */
 const DISPATCH_STUCK_MS = 10 * 60_000;
+/** A monitor pass with no progress for this long is stuck: longer than one command's own time limit (a minute), so a slow `gh` ends by itself first. */
+const MONITOR_STUCK_MS = 90_000;
 /** How often an account's windows are read from its agent's CLI (Codex) between turns. */
 const WINDOWS_EVERY_MS = 5 * 60_000;
 /** The tmux socket sessions live on; tests point it elsewhere. */
@@ -166,6 +176,7 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
   const agents = makeAgents();
   const node = shq(process.execPath);
   const gauge = await machineGauge();
+  const cores = await workCores();
   const startedAt = Date.now();
   /** The port the board listens on once it does, the configured one before: no run's range of ports may hold it (`portRange`). */
   let boardPort: number | null = null;
@@ -200,7 +211,7 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
   };
   let problems: Array<{ repo: string; error: string }> = [];
   const mode = (project: string): Mode => (db.setting(`${project}:mode`) === "live" ? "live" : "dry");
-  const limits = (p: Served) => ({ maxLoadPerCore: p.config.dispatch.maxLoadPerCore, minFreeMemory: p.config.dispatch.minFreeMemory });
+  const limits = (p: Served) => ({ maxCpuBusy: p.config.dispatch.maxCpuBusy, maxLoadPerCore: p.config.dispatch.maxLoadPerCore, minFreeMemory: p.config.dispatch.minFreeMemory });
   /** What the score knows of an account: its usage, the live runs on it over every project, its samples. */
   const accountState = (name: string): AccountState => {
     const spend = home().accounts.find((a) => a.name === name)?.provider === "bedrock" ? bedrockSpend(db.bedrockTokens(name), Date.now()) : null;
@@ -266,9 +277,14 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
       windowsReading.delete(a.name);
     }
   };
-  /** Places a project holds: one per issue with a live run, and one per start still preparing. */
-  const holds = (p: Served) => new Set(db.liveRuns(p.project).map((r) => r.issue)).size + p.runs.startsInProgress();
-  const unserved = () => unservedPlaces(db.liveRuns(), new Set([...served.values()].map((p) => p.project)));
+  /** A project's issues with a live run: those that hold a place, and those whose runs all wait for the owner, which hold none. */
+  const places = (p: Served) => placesOf(db.liveRuns(p.project), db.waitingRuns(p.project));
+  /** Places a project holds: one per issue with a live run at work, and one per start still preparing. */
+  const holds = (p: Served) => places(p).held.length + p.runs.startsInProgress();
+  const unserved = () => {
+    const waiting = new Set(db.waitingRuns().map((r) => r.id));
+    return unservedPlaces(db.liveRuns().filter((r) => !waiting.has(r.id)), new Set([...served.values()].map((p) => p.project)));
+  };
   const holdsAll = () => [...served.values()].reduce((n, p) => n + holds(p), 0) + unserved();
   let dispatching = false;
   /** The latest dispatch pass: one the watchdog gave up on never clears the guard of the pass after it. */
@@ -299,7 +315,7 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
       if (moved) db.addEvent(project, null, "shogun", "import", `moved ${moved.runs} runs, ${moved.cards} cards and ${moved.events} events in from ${paths.db}`);
     }
     const baseBranch = config.workspace.baseBranch ?? info.baseBranch;
-    const roles = () => loadRoles(BUILT_IN_ROLES, paths.roles);
+    const roles = () => loadRoles(BUILT_IN_ROLES, paths.roles, { project: config.roles.overrides, machine: home().roles });
     const phone = new Phone(() => phoneConfig(home().phone, config.notify.ntfy.enabled), secrets);
     const hookCommand = (event: string) => `${node} ${shq(HOOK_BIN)} ${event}`;
     const guardCommand = `${node} ${shq(GUARD_BIN)}`;
@@ -332,6 +348,8 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
         tracker,
         codeHost,
         workspace: new WorktreeWorkspace(repo, baseBranch, paths.worktrees),
+        // The merge train's own checkout, beside the worktrees and never one of them.
+        yard: new GitTrainYard(repo, join(paths.data, "train")),
         agent: agents[baseAgent(config.agent.kind) as AgentKind],
         agents,
         sessions,
@@ -350,6 +368,8 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
         idle: (): boolean => (self.plan?.start.length ?? 0) === 0,
         // A project still on its setup page opens no task cards for the owner.
         started: (): boolean => isStarted(db, project),
+        // The machine's CTO (`cto.on` in the home config), for every project; a project turns the role off to opt out.
+        cto: (): boolean => ctoOf(home()).on,
         attribution: async () => attributionOf(config.agent.attribution, await baseAttribution(repo, baseBranch)),
         hookCommand,
         guardCommand,
@@ -363,6 +383,8 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
         },
         secretCommand: (name) => `${node} ${shq(SECRET_BIN)} ${shq(homeFiles.secrets)} ${shq(name)}`,
         envFile: () => envFileLaunch(config.agent.envFile, repo, node),
+        // Each session's test runners take a share of the cores, so every agent testing at once does not take them all.
+        envDefaults: () => workerEnv(workerCap(config.dispatch.testWorkers, cores, home().maxAgents)),
         // The secrets the owner grants to one blocked run: the project's own entries in the store, or its environment file.
         grants: projectGrants(secrets, project, () => (config.agent.envFile ? envFilePath(config.agent.envFile, repo) : null), node),
         // "I'll do it" on a secret card: the owner's own Claude Code in the run's worktree, whatever agent the run is.
@@ -518,6 +540,7 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
     db.addEvent(p.project, null, "dispatcher", "issues.pull", `pulled ${issueRef(d.issue.id)} to ${d.as === "plan" ? "plan" : "build"}: ${d.why}`);
   }
 
+  const touched = new TouchedCache();
   async function dispatch(due: (p: Served & { dispatchedAt: number }) => boolean = () => true): Promise<void> {
     if (dispatching) return;
     const now = Date.now();
@@ -526,13 +549,18 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
     dispatching = true;
     const pass = ++dispatchPass;
     try {
+      passStep("measuring the machine");
       const machine = await gauge.refresh();
       const own: ProjectPlan[] = [];
       const errors = new Map<string, string>();
       const stuck = new Map<string, { unblock: Record<string, string[]>; onTheWay: Set<string> }>();
+      const aparts = new Map<string, Apart | undefined>();
       for (const p of projects) {
         p.dispatchedAt = now;
         try {
+          passStep(`${p.project}: reading its queue`);
+          // A project with a run on it is read at its usual pace; a quiet one less often.
+          if (db.liveRuns(p.project).length) p.tracker.active?.();
           const ready = await p.tracker.ready();
           const toPlan = rolesAt(p.roles(), "plan", rolesOff(p.config, p.roles())).length ? await p.tracker.toPlan() : [];
           // A start still preparing on an issue holds that issue as a live run does; the other starts hold only a place.
@@ -540,7 +568,11 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
           const starting = Math.max(0, p.runs.startsInProgress() - claimed.length);
           const unblock = p.runs.unblock();
           const lanes = p.config.dispatch.lanes.length ? { lanes: p.config.dispatch.lanes, held: await p.runs.laneHolds() } : undefined;
-          const plan = planDispatch({ mode: mode(p.project), cap: p.config.dispatch.maxAgents, ready, toPlan, live: [...new Set([...db.liveRuns(p.project).map((r) => r.issue), ...claimed])], skipLabels: p.config.tracker.skipLabels, starting, machine, limits: limits(p), unblock, limit: dispatchHold(p, now), lanes });
+          // Builders kept apart: the areas the live builders are in, from their issues and what their worktrees changed.
+          const building = rolesAt(p.roles(), "build").map((r) => r.name);
+          const apart = await apartFor({ db, project: p.project, config: p.config.dispatch.apart, lanes: p.config.dispatch.lanes, baseBranch: p.baseBranch, ready, builders: db.liveRuns(p.project).filter((r) => building.includes(r.role)), held: [...db.liveRuns(p.project).map((r) => r.issue), ...claimed], cache: touched, now });
+          aparts.set(p.project, apart);
+          const plan = planDispatch({ apart, mode: mode(p.project), cap: p.config.dispatch.maxAgents, ready, toPlan, live: [...new Set([...db.liveRuns(p.project).map((r) => r.issue), ...claimed])], waiting: places(p).waiting.filter((id) => !claimed.includes(id)), skipLabels: p.config.tracker.skipLabels, starting, machine, limits: limits(p), unblock, limit: dispatchHold(p, now), lanes });
           // The pull: while the queue is short, the top of the next list joins it, one issue a pass, live only.
           if (mode(p.project) === "live" && pullOn(p.project)) await pull(p, ready, toPlan).catch((e) => db.addEvent(p.project, null, "dispatcher", "pull.error", (e as Error).message));
           // What moves on its own, as the pipeline counts it: queued, with a run, or with a pull request waiting for the owner.
@@ -548,6 +580,7 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
           stuck.set(p.project, { unblock, onTheWay });
           own.push({ project: p.project, live: holds(p), plan, unblock });
         } catch (e) {
+          if (e instanceof PassCancelled) throw e;
           // It starts nothing, but its live runs still count against the machine's cap.
           errors.set(p.project, (e as Error).message);
           log.error(`dispatch: ${p.project}`, e);
@@ -557,7 +590,7 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
       // What projects not served hold leaves fewer places for the rest.
       const shared = shareCap(home().maxAgents, [...own, { project: "", live: unserved(), plan: emptyPlan("dry") }]);
       // One line for the pass, when it starts something or finds a different reason not to than the last one.
-      const seen = projects.flatMap((p) => (shared.get(p.project) ? [{ project: p.project, plan: shared.get(p.project)!, live: holds(p), cap: p.config.dispatch.maxAgents, error: errors.get(p.project) ?? null }] : []));
+      const seen = projects.flatMap((p) => (shared.get(p.project) ? [{ project: p.project, plan: shared.get(p.project)!, live: holds(p), waiting: places(p).waiting.length, cap: p.config.dispatch.maxAgents, error: errors.get(p.project) ?? null }] : []));
       const line = dispatchLine(seen);
       if (line !== lastDispatch || seen.some((s) => s.plan.mode === "live" && s.plan.start.length)) log.line(line);
       lastDispatch = line;
@@ -565,6 +598,7 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
         const next = shared.get(p.project);
         if (!next) continue;
         p.plan = { ...next, at: now, error: errors.get(p.project) ?? null };
+        noteApart(db, p.project, next, aparts.get(p.project), now);
         // Only new starts are held: nothing here touches a session that already runs.
         const holding = next.mode === "live" && next.held !== null && next.waiting.some((w) => w.wait?.now.kind === "hold");
         if (holding && !p.wasHolding) db.addEvent(p.project, null, "dispatcher", "dispatch.held", next.held!);
@@ -575,6 +609,7 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
         const next = shared.get(p.project);
         if (next?.mode !== "live") continue;
         for (const issue of next.start) {
+          passStep(`${p.project}: starting ${issueRef(issue.id)}`);
           await (next.planning.includes(issue.id) ? p.runs.plan(issue, "dispatcher") : p.runs.start(issue, "dispatcher")).catch((e) => {
             db.addEvent(p.project, null, "dispatcher", "start.error", `${issueRef(issue.id)}: ${(e as Error).message}`);
             log.error(`start: ${p.project} ${issueRef(issue.id)}`, e);
@@ -582,6 +617,7 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
         }
         // A ready issue stuck on blockers nobody queued is the owner's question, asked once from the inbox.
         const seen = stuck.get(p.project);
+        passStep(`${p.project}: its stuck issues, parts and blockers`);
         if (seen) await p.runs.stuck(stuckOn(next, seen.onTheWay, seen.unblock), now).catch((e) => db.addEvent(p.project, null, "dispatcher", "stuck.error", (e as Error).message));
         // The parts of an issue the owner queued are queued with it: to build when written up, else to plan.
         if (seen) {
@@ -593,7 +629,7 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
         }
       }
     } catch (e) {
-      log.error("dispatch", e);
+      if (!(e instanceof PassCancelled)) log.error("dispatch", e);
       throw e;
     } finally {
       if (pass === dispatchPass) dispatching = false;
@@ -634,7 +670,16 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
   await reload();
   const file = serviceFile(serviceEnv());
   noteStart(db, [...served.values()].map((p) => p.project), { version: packageVersion(), service: !!file && existsSync(file) });
+  // GitHub's calls paused on a rate limit or an outage, and going on again: once each, for every project.
+  githubGate.onChange = (type, line) => {
+    const first = ordered()[0];
+    if (first) db.addEvent(first.project, null, "daemon", type, line);
+    else log.line(line);
+  };
   const monitorFailed = (project: string, e: unknown) => {
+    // A pass the watchdog gave up on ends this way: the `loop.restarted` event says it.
+    if (e instanceof PassCancelled) return;
+    if (isQuiet(e)) return;
     db.addEvent(project, null, "monitor", "monitor.error", (e as Error).message);
     log.error(`monitor: ${project}`, e);
   };
@@ -657,17 +702,43 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
    * digest (12 hours at most) over every served project, as lines: one `digest` event under the first
    * project (the board's Home reads the latest across projects), one message to the phone. Nothing
    * is written or sent when nothing shipped, nothing is stuck and nothing waits.
+   *
+   * Once a day, at the last of those times, the decisions the CTO made for the owner since the last
+   * list go the same way (`decisionLines`): at the foot of that digest, or on their own (a
+   * `cto.digest` event, one message) when the full digest is off or had nothing to say.
    */
   const sendDigest = async (now: number): Promise<void> => {
     const config = home().digest;
     const slot = digestDue(config, new Date(now), db.setting(DIGEST_SLOT_SETTING));
-    if (!slot) return;
-    db.setSetting(DIGEST_SLOT_SETTING, slot);
+    const listSlot = decisionsDue(ctoOf(home()), config.at, new Date(now), db.setting(DECISIONS_SLOT_SETTING));
+    if (!slot && !listSlot) return;
+    if (slot) db.setSetting(DIGEST_SLOT_SETTING, slot);
+    if (listSlot) db.setSetting(DECISIONS_SLOT_SETTING, listSlot);
     const projects = [...served.values()];
     const first = projects[0];
     if (!first) return;
-    const since = Math.max(Number(db.setting(DIGEST_AT_SETTING) ?? 0), now - DIGEST_WINDOW_MS);
     const names = projects.map((p) => p.project);
+    const short = (project: string) => project.slice(project.indexOf("/") + 1);
+    let decided: DigestLine[] = [];
+    if (listSlot) {
+      const from = Math.max(Number(db.setting(DECISIONS_AT_SETTING) ?? 0), now - DECISIONS_WINDOW_MS);
+      decided = decisionLines(db.decisions(names, { since: from, limit: 50 }).map((c) => ({ id: c.id, project: c.project, line: c.cto?.line ?? c.question })), short);
+      db.setSetting(DECISIONS_AT_SETTING, String(now));
+    }
+    const send = async (type: "digest" | "cto.digest", lines: DigestLine[]): Promise<void> => {
+      db.addEvent(first.project, null, "digest", type, digestEventText({ lines }), now);
+      changed();
+      try {
+        await new Phone(() => phoneConfig(home().phone), secrets).digest(digestText({ lines }));
+      } catch (e) {
+        db.addEvent(first.project, null, "digest", "digest.failed", `the digest was not sent to the phone: ${(e as Error).message}`.slice(0, 300));
+      }
+    };
+    if (!slot) {
+      if (decided.length) await send("cto.digest", decided);
+      return;
+    }
+    const since = Math.max(Number(db.setting(DIGEST_AT_SETTING) ?? 0), now - DIGEST_WINDOW_MS);
     const stalls: DigestStall[] = [];
     for (const p of projects) {
       // A project still on its setup page is not live yet: nothing of it is stuck.
@@ -685,28 +756,26 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
       cards: db.openCards().filter((c) => names.includes(c.project)),
       stalls,
       accounts: accountViews(home().accounts, usage, (name) => db.liveRuns().filter((r) => r.account === name).length, now, undefined, (name) => readSamples(db.setting(samplesKey(name))), balanceOf(home()), (name) => bedrockSpend(db.bedrockTokens(name), now)),
-      name: (project) => project.slice(project.indexOf("/") + 1),
+      name: short,
     });
     db.setSetting(DIGEST_AT_SETTING, String(now));
-    if (!digest) return;
-    db.addEvent(first.project, null, "digest", "digest", digestEventText(digest), now);
-    changed();
-    const phone = new Phone(() => phoneConfig(home().phone), secrets);
-    try {
-      await phone.digest(digestText(digest));
-    } catch (e) {
-      db.addEvent(first.project, null, "digest", "digest.failed", `the digest was not sent to the phone: ${(e as Error).message}`.slice(0, 300));
-    }
+    // The day's score at the digest's foot: what reached the owner, what did not, what merged (`scoreLines`).
+    const score = digest ? scoreLines(scorecardOf(db, { projects: names, cap: home().maxAgents, now })).map((text) => ({ text })) : [];
+    if (digest) await send("digest", [...digest.lines, ...score, ...decided]);
+    else if (decided.length) await send("cto.digest", decided);
   };
 
   const sleep = new SleepWatch(MONITOR_SEC * 1000, Date.now(), performance.now(), startedAt);
   // Each loop says when it ticked and when its work finished; the watchdog starts one again whose work never did.
   const health = new LoopHealth();
-  // A dispatch pass awaits its starts (a worktree, the agent's readiness, the claim), which take far longer than three ticks.
+  // A dispatch pass awaits its starts (a worktree, the agent's readiness, the claim), where one command may take minutes.
   health.add("dispatch", TICK_SEC * 1000, DISPATCH_STUCK_MS);
-  health.add("monitor", MONITOR_SEC * 1000);
+  health.add("monitor", MONITOR_SEC * 1000, MONITOR_STUCK_MS);
   health.add("gauge", MEASURE_SEC * 1000);
   const timers = new Map<string, NodeJS.Timeout>();
+  /** Each loop's pass at work (`src/core/pass.ts`): what the watchdog cancels. */
+  const passes = new Map<string, Pass>();
+  const everyProject = () => Promise.all([...served.values()].map((p) => p.runs.monitor().catch((e) => monitorFailed(p.project, e))));
   const loopWork: Record<string, () => Promise<unknown>> = {
     dispatch: () => dispatch((p) => Date.now() - p.dispatchedAt >= p.config.dispatch.intervalSec * 1000),
     monitor: async () => {
@@ -715,49 +784,70 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
       if (slept !== null) {
         woke = { at: now, ms: slept };
         for (const p of served.values()) p.runs.woke(now, slept);
-        void dispatch();
+        apart(() => void dispatch());
       }
-      await Promise.all([...served.values()].map((p) => p.runs.monitor().catch((e) => monitorFailed(p.project, e))));
-      for (const p of served.values()) for (const chat of [p.hr, p.pm]) void chat?.endIfIdle().catch((e) => log.error(`${chat.kind}: ${p.project}`, e));
-      // The accounts' windows from the agents that can be asked (Codex), paced; not awaited, so a slow CLI never holds the pass.
-      for (const a of home().accounts) void readWindows(a, now);
-      probe.collect();
-      probeEagerly();
+      await everyProject();
+      passStep("the chats, the accounts' windows and the sandbox probe");
+      // What the pass starts and does not wait for is not its own (`apart`): cancelling the pass leaves it alone.
+      apart(() => {
+        for (const p of served.values()) for (const chat of [p.hr, p.pm]) void chat?.endIfIdle().catch((e) => log.error(`${chat.kind}: ${p.project}`, e));
+        // The accounts' windows from the agents that can be asked (Codex), paced; not awaited, so a slow CLI never holds the pass.
+        for (const a of home().accounts) void readWindows(a, now);
+        probe.collect();
+        probeEagerly();
+      });
     },
-    gauge: () => gauge.refresh().catch((e) => log.error("machine gauge", e)),
+    gauge: () =>
+      gauge.refresh().catch((e) => {
+        if (e instanceof PassCancelled) throw e;
+        log.error("machine gauge", e);
+      }),
   };
   const everyMs: Record<string, number> = { dispatch: TICK_SEC * 1000, monitor: MONITOR_SEC * 1000, gauge: MEASURE_SEC * 1000 };
+  /** One pass of a loop, unless one is still at work; `work` is the loop's own unless given. */
+  const runPass = (name: string, work: () => Promise<unknown> = loopWork[name]!) => {
+    // One pass at a time: two monitors side by side judge one session from lists read at different moments. A slow pass is waited for; one that stopped moving is the watchdog's.
+    if (health.busy(name)) return;
+    health.tick(name, Date.now());
+    // Its steps and the commands it waits for are the loop's progress, and its signal reaches them.
+    const pass = new Pass(name, (step) => health.progress(name, Date.now(), step));
+    passes.set(name, pass);
+    void inPass(pass, work)
+      .catch(() => {})
+      .finally(() => {
+        pass.end();
+        // A pass the watchdog gave up on that ends later says nothing of the loop started since.
+        if (passes.get(name) !== pass) return;
+        passes.delete(name);
+        health.done(name, Date.now());
+      });
+  };
   const startLoop = (name: string) => {
     timers.set(
       name,
-      setInterval(() => {
-        // One pass at a time: two monitors side by side judge one session from lists read at different moments. A pass stuck for good is the watchdog's.
-        if (health.busy(name)) return;
-        health.tick(name, Date.now());
-        const restarts = health.restartsOf(name);
-        void loopWork[name]!()
-          .catch(() => {})
-          .finally(() => {
-            // A pass the watchdog gave up on that ends later says nothing of the loop started since.
-            if (health.restartsOf(name) === restarts) health.done(name, Date.now());
-          });
-      }, everyMs[name]),
+      setInterval(() => runPass(name), everyMs[name]),
     );
   };
   for (const name of Object.keys(loopWork)) startLoop(name);
-  // The watchdog: a loop whose work has run three intervals without finishing is started again, and the board is told.
+  // The watchdog: a loop whose pass has made no progress in its stuck time is cancelled and started again, and the board is told what it stood on.
   timers.set(
     "watchdog",
     setInterval(() => {
       const now = Date.now();
       for (const l of health.stuck(now)) {
+        // Cancelled before anything starts again: its commands are killed, its requests dropped, and what is left of it ends at its next step,
+        // well before the loop's next tick, a whole interval from here. So no two passes of a loop work side by side.
+        const pass = passes.get(l.name);
+        const line = stuckLine(l, now, pass?.waiting(now));
+        passes.delete(l.name);
+        pass?.cancel();
         clearInterval(timers.get(l.name));
         if (l.name === "dispatch") dispatching = false;
         health.restarted(l.name, now);
         startLoop(l.name);
         const first = ordered()[0];
-        if (first) db.addEvent(first.project, null, "daemon", "loop.restarted", `the ${l.name} loop had not finished a pass in ${Math.round((now - (l.lastDone ?? l.lastTick ?? now)) / 1000)} s: started again`);
-        log.line(`loop ${l.name} restarted`);
+        if (first) db.addEvent(first.project, null, "daemon", "loop.restarted", line);
+        log.line(`loop ${l.name} restarted: ${line}`);
       }
       void sendDigest(now).catch((e) => log.error("digest", e));
     }, MONITOR_SEC * 1000),
@@ -774,7 +864,8 @@ export async function startDaemon(opts: { home?: string; port?: number; log?: Lo
     }, SAMPLE_MS),
   );
   void dispatch().catch(() => {});
-  for (const p of served.values()) void p.runs.monitor().catch((e) => monitorFailed(p.project, e));
+  // The first look at the runs is the monitor loop's first pass: its next tick waits for it.
+  runPass("monitor", everyProject);
 
   // ---- API ----
   const app = makeApi({

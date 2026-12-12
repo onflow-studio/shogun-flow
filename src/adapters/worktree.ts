@@ -3,7 +3,7 @@
 import { existsSync, lstatSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from "node:fs";
 import { basename, join, relative, resolve } from "node:path";
 import { submoduleConfigRefusal } from "../../bin/shogun-guard.mjs";
-import { DEPS_LENT, type Workspace } from "../core/types.ts";
+import { DEPS_LENT, type ReadingCheckout, type Workspace } from "../core/types.ts";
 import { lendDeps, lendsFrom } from "./deps.ts";
 import { exec, GIT_SAFE } from "./exec.ts";
 import { type CheckedOut, checkedOut, configuredUrls, declaredAt, firstError, gitDirThere, NO_REPLACE, submoduleUrl, withoutHooks } from "./submodules.ts";
@@ -12,6 +12,11 @@ import { type CheckedOut, checkedOut, configuredUrls, declaredAt, firstError, gi
 const git = (args: string[], cwd: string, timeoutMs?: number) => exec("git", [...Object.entries(GIT_SAFE).flatMap(([k, v]) => ["-c", `${k}=${v}`]), ...args], cwd, timeoutMs);
 /** `git` with replace refs off (`NO_REPLACE`): what keeps a worktree for its submodules, read as it is. */
 const unreplaced = (args: string[], cwd: string) => git([...Object.entries(NO_REPLACE).flatMap(([k, v]) => ["-c", `${k}=${v}`]), ...args], cwd);
+
+/** The shared reading checkouts' folders under the root: a name `list` leaves out, so no sweep takes one for a run's. */
+export const READING = ".reading-";
+/** A fetch for a reading checkout gets this long: a session waits on it. */
+const READING_FETCH_MS = 30_000;
 
 export class WorktreeWorkspace implements Workspace {
   readonly kind = "worktree";
@@ -61,6 +66,64 @@ export class WorktreeWorkspace implements Workspace {
     const r = await this.git(args, 120_000);
     if (r.code !== 0) throw new Error(`git worktree add: ${r.stderr.trim().slice(0, 300)}`);
     return dir;
+  }
+
+  /**
+   * The shared reading checkout `name` (`.reading-<name>` under the root), detached and moved to what
+   * is asked: the commit when the repository has it after a fetch (a fork's pull request by its
+   * `refs/pull/<n>/head`), else the branch's tip on origin or here, else the base branch's tip. What
+   * a session left in it goes (`checkout --force`, `clean`); nothing is installed in it and no
+   * submodule is checked out. A fetch that fails is not an error: what the repository has is used.
+   * Null when there is no checkout and none could be made.
+   */
+  async reading(name: string, want: { sha?: string | null; branch?: string | null; pr?: number | null }): Promise<ReadingCheckout | null> {
+    if (!/^[a-z][a-z0-9-]*$/.test(name)) throw new Error("not a reading checkout's name");
+    const dir = join(this.root, `${READING}${name}`);
+    const has = async (ref: string) => (await this.git(["rev-parse", "--verify", "--quiet", `${ref}^{commit}`])).code === 0;
+    const sha = want.sha && /^[0-9a-f]{7,64}$/i.test(want.sha) ? want.sha : null;
+    await this.git(["fetch", "--quiet", "origin"], READING_FETCH_MS);
+    if (sha && !(await has(sha)) && want.pr != null) await this.git(["fetch", "--quiet", "origin", `refs/pull/${want.pr}/head`], READING_FETCH_MS);
+    const asked = [...(sha ? [sha] : []), ...(want.branch ? [`refs/remotes/origin/${want.branch}`, `refs/heads/${want.branch}`] : [])];
+    const base = [`refs/remotes/origin/${this.baseBranch}`, `refs/heads/${this.baseBranch}`];
+    let target: string | null = null;
+    for (const ref of [...asked, ...base]) {
+      if (await has(ref)) {
+        target = ref;
+        break;
+      }
+    }
+    // With nothing asked for, the base branch's tip is what is wanted.
+    let wanted = target !== null && (asked.length === 0 || asked.includes(target));
+    if (!existsSync(join(dir, ".git"))) {
+      rmSync(dir, { recursive: true, force: true });
+      await this.git(["worktree", "prune"]);
+      if (!target) return null;
+      const r = await this.git(["worktree", "add", "--detach", dir, target], 120_000);
+      if (r.code !== 0) return null;
+    } else if (target) {
+      const moved = await git(["checkout", "--quiet", "--force", "--detach", target], dir, 120_000);
+      if (moved.code !== 0) wanted = false;
+      await git(["clean", "-fdxq"], dir, 60_000);
+    } else wanted = false;
+    const at = await this.head(dir);
+    return { dir, at, wanted: sha ? !!at && at.startsWith(sha) : wanted };
+  }
+
+  /** Drops every reading checkout under the root; each is made again on its next use. */
+  async dropReading(): Promise<string[]> {
+    if (!existsSync(this.root)) return [];
+    const notes: string[] = [];
+    for (const name of readdirSync(this.root).filter((n) => n.startsWith(READING))) {
+      const dir = join(this.root, name);
+      const at = relative(this.repo, dir) || ".";
+      const r = await this.git(["worktree", "remove", "--force", dir]);
+      if (r.code !== 0) {
+        rmSync(dir, { recursive: true, force: true });
+        await this.git(["worktree", "prune"]);
+      }
+      notes.push(`removed ${at}`);
+    }
+    return notes;
   }
 
   /** A checkout reused only when it is a worktree of this repository on the run's branch. */

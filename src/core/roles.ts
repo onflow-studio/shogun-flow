@@ -2,6 +2,7 @@
 // prompt a session starts with; a `## codex` heading opens the prompt a Codex session gets instead. The built-in ones ship in the package; a file of the same name in
 // the repository's `.shogun/roles/` replaces one, and any other file there adds a role. `on` says
 // when the role runs: a place in the pipeline, a schedule, or `card` (when a card opens: triage).
+import { type ModelFrom, type ModelSets, withModels } from "./role-models.ts";
 import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -31,10 +32,13 @@ export const WRITING_PLACES: Place[] = ["build", "red"];
  * When a role runs: a place; a period (`every 30m`, `every 2h when idle`: only while no builder is
  * at work and nothing ready could start); a time of day (`at 07:00`, `at 08:30, 18:30`, `at 07:30
  * mon`, the machine's local time, once per slot); an event the daemon writes for the project
- * (`on deploy.failed`, any event type, its summary in `{{event}}`); or `card`: when a card opens,
- * before the inbox and the phone see it (triage); one role at most.
+ * (`on deploy.failed`, any event type, its summary in `{{event}}`); `card`: when a card opens,
+ * before the inbox and the phone see it (triage), one role at most; or `escalation`: when a card
+ * would reach the owner after that, read once more by the CTO (`src/core/cto.ts`), one role at most;
+ * or `follow-up`: when a merge leaves checks for the owner, run first by the verifier
+ * (`src/core/verifier.ts`), one role at most.
  */
-export type Trigger = { kind: "place"; place: Place } | { kind: "every"; ms: number; text: string; idle: boolean } | { kind: "at"; slots: Slot[]; text: string } | { kind: "event"; type: string; text: string } | { kind: "card" };
+export type Trigger = { kind: "place"; place: Place } | { kind: "every"; ms: number; text: string; idle: boolean } | { kind: "at"; slots: Slot[]; text: string } | { kind: "event"; type: string; text: string } | { kind: "card" } | { kind: "escalation" } | { kind: "follow-up" };
 
 /** The schedule's bounds: often enough to be useful, rare enough not to fill the machine. */
 const MIN_EVERY_MS = 5 * 60_000;
@@ -44,6 +48,10 @@ const MAX_EVERY_MS = 7 * 86_400_000;
 export const BUILT_IN_PLACES: Record<string, Place> = { planner: "plan", builder: "build", reviewer: "after-build", "ci-fixer": "red" };
 /** The built-in role on cards, which a repository file replacing it keeps on them. */
 export const BUILT_IN_ON_CARDS = "triage";
+/** The built-in role on escalations, which a repository file replacing it keeps on them. */
+export const BUILT_IN_ON_ESCALATIONS = "cto";
+/** The built-in role on follow-ups, which a repository file replacing it keeps on them. */
+export const BUILT_IN_ON_FOLLOW_UPS = "verifier";
 
 export interface Role {
   name: string;
@@ -79,6 +87,8 @@ export interface Role {
   /** Hash of the file's content: a changed prompt is a new version. */
   version: string;
   source: "built-in" | "repository";
+  /** Where `model` was set (`src/core/role-models.ts`): the role's file, or a config that names it for the role; unset on a role read without the configs. */
+  modelFrom?: ModelFrom | null;
 }
 
 const UNITS: Record<string, number> = { m: 60_000, min: 60_000, minute: 60_000, minutes: 60_000, h: 3_600_000, hour: 3_600_000, hours: 3_600_000 };
@@ -88,6 +98,8 @@ export function parseTrigger(text: string): Trigger {
   const t = text.trim().toLowerCase();
   if ((PLACES as readonly string[]).includes(t)) return { kind: "place", place: t as Place };
   if (t === "card") return { kind: "card" };
+  if (t === "escalation") return { kind: "escalation" };
+  if (t === "follow-up") return { kind: "follow-up" };
   const every = t.match(/^every\s+(\d+)\s*([a-z]+?)(\s+when\s+idle)?$/);
   if (every && UNITS[every[2]!]) {
     const n = Number(every[1]);
@@ -104,12 +116,12 @@ export function parseTrigger(text: string): Trigger {
   }
   const on = t.match(/^on\s+([a-z][a-z0-9_.-]*)$/);
   if (on) return { kind: "event", type: on[1]!, text: `on ${on[1]}` };
-  throw new Error(`on: "${text}" is not a trigger shogun-flow knows. use a place (${PLACES.join(", ")}), card, a schedule (every 30m, every 2h when idle, at 07:00, at 07:30 mon) or an event (on deploy.failed)`);
+  throw new Error(`on: "${text}" is not a trigger shogun-flow knows. use a place (${PLACES.join(", ")}), card, escalation, follow-up, a schedule (every 30m, every 2h when idle, at 07:00, at 07:30 mon) or an event (on deploy.failed)`);
 }
 
 /** How a trigger is written. */
 export function triggerText(t: Trigger | null): string {
-  return !t ? "never on its own" : t.kind === "place" ? t.place : t.kind === "card" ? "card" : t.text;
+  return !t ? "never on its own" : t.kind === "place" ? t.place : t.kind === "card" ? "card" : t.kind === "escalation" ? "escalation" : t.kind === "follow-up" ? "follow-up" : t.text;
 }
 
 /** An event trigger's type in words, for the Team page. */
@@ -133,6 +145,8 @@ export function parseRole(file: string, text: string, source: Role["source"]): R
     if (meta.on) trigger = parseTrigger(meta.on);
     else if (BUILT_IN_PLACES[name]) trigger = { kind: "place", place: BUILT_IN_PLACES[name] };
     else if (name === BUILT_IN_ON_CARDS) trigger = { kind: "card" };
+    else if (name === BUILT_IN_ON_ESCALATIONS) trigger = { kind: "escalation" };
+    else if (name === BUILT_IN_ON_FOLLOW_UPS) trigger = { kind: "follow-up" };
     if (meta.also) {
       const t = parseTrigger(meta.also);
       if (t.kind !== "event") throw new Error(`also: ${meta.also}: only an event goes beside a schedule (also: on issue.opened)`);
@@ -182,7 +196,8 @@ function parseOnly(text: string): Role["only"] {
   return out.label || out.state ? out : null;
 }
 
-export function loadRoles(builtInDir: string, repoDir: string): Role[] {
+/** `models`: what the project's and the machine's configs set per role (`withModels`); a repository role file's own `model:` wins over both. */
+export function loadRoles(builtInDir: string, repoDir: string, models?: ModelSets): Role[] {
   const roles = new Map<string, Role>();
   for (const [dir, source] of [
     [builtInDir, "built-in"],
@@ -196,6 +211,7 @@ export function loadRoles(builtInDir: string, repoDir: string): Role[] {
   }
   // A step of the pipeline is one role's: a second one claiming it is refused.
   const all = [...roles.values()];
+  if (models) withModels(all, models);
   for (const place of SINGLE_PLACES) {
     const [first, ...more] = all.filter((r) => !r.error && placeOf(r) === place);
     for (const r of more) r.error = `on: ${place} is ${first!.name}'s place: one role at most runs there. replace ${first!.name}.md, or pick another place`;
@@ -203,6 +219,12 @@ export function loadRoles(builtInDir: string, repoDir: string): Role[] {
   // Cards are read by one role: a second one claiming them is refused.
   const [first, ...more] = all.filter((r) => !r.error && r.trigger?.kind === "card");
   for (const r of more) r.error = `on: card is ${first!.name}'s: one role at most reads the cards. replace ${first!.name}.md, or pick a place`;
+  // Escalations are read by one role too.
+  const [cto, ...others] = all.filter((r) => !r.error && r.trigger?.kind === "escalation");
+  for (const r of others) r.error = `on: escalation is ${cto!.name}'s: one role at most reads what would reach the owner. replace ${cto!.name}.md, or pick a place`;
+  // Follow-ups are run by one role too.
+  const [verifier, ...rest] = all.filter((r) => !r.error && r.trigger?.kind === "follow-up");
+  for (const r of rest) r.error = `on: follow-up is ${verifier!.name}'s: one role at most runs the checks a merge left. replace ${verifier!.name}.md, or pick a place`;
   return all;
 }
 
@@ -214,6 +236,16 @@ export function placeOf(role: Role): Place | null {
 /** The role that reads every card before the inbox does (`on: card`), when one is on. */
 export function roleOnCards(roles: Role[], off: string[] = []): Role | null {
   return roles.find((r) => r.trigger?.kind === "card" && isOn(r, off)) ?? null;
+}
+
+/** The role that reads a card that would reach the owner (`on: escalation`, the CTO), when one is on in the project; the machine's switch is the daemon's. */
+export function roleOnEscalations(roles: Role[], off: string[] = []): Role | null {
+  return roles.find((r) => r.trigger?.kind === "escalation" && isOn(r, off)) ?? null;
+}
+
+/** The role that runs the checks a merge left for the owner before the card reaches them (`on: follow-up`, the verifier), when one is on. */
+export function roleOnFollowUps(roles: Role[], off: string[] = []): Role | null {
+  return roles.find((r) => r.trigger?.kind === "follow-up" && isOn(r, off)) ?? null;
 }
 
 /** Whether the role runs: it is not refused, says when, and the project did not turn it off (`rolesOff` in config.ts counts a `default: off` role the project did not turn on as off). */
@@ -272,9 +304,12 @@ export const PLACEHOLDERS = [
   { name: "card", holds: "the card as the agent wrote it: its kind, whether its run waits on it, its text, its choices and its detail", filled: ON_A_CARD },
   { name: "feed", holds: "the run's feed: what its session did and said, oldest first", filled: ON_A_CARD },
   { name: "message", holds: "the run's last message, or `(none)`", filled: ON_A_CARD },
-  { name: "checks", holds: "the run's pull request: its state, checks and conflicts, and the base branch's checks; `(no pull request)` without one", filled: ON_A_CARD },
+  { name: "checks", holds: "the run's pull request as shogun-flow read it before the session: its state, checks and conflicts, its head and when it was made, the failing checks by name, the commits since the last review (`2 commits since the reviewer's verdict`, each with its time and subject), for the CTO its last comments, and where the session stands (the run's worktree, a read-only checkout at the pull request's head or the base branch's tip, or an empty folder); `(no pull request)` and the checkout alone without one", filled: ON_A_CARD },
+  { name: "refs", holds: "where each issue or pull request the card names stands, as the tracker and the code host say (`ENG-12: Done (closed 2026-12-09), ENG-13: parent of this issue, open`): the session cannot reach every tracker itself", filled: ON_A_CARD },
   { name: "answers", holds: "the owner's last answers to cards of the same kind on the project, newest first, each named by its card; `(none yet)` without any", filled: ON_A_CARD },
   { name: "rules", holds: "what triage learnt on cards of the kind: the patterns the owner wants asked every time, and the answers counted towards a rule so far; `(none yet)` without any", filled: ON_A_CARD },
+  { name: "escalation", holds: "for the role on escalations (the CTO): why the card came to it, what triage made of it or that triage could not read it; empty for triage", filled: ON_A_CARD },
+  { name: "decisions", holds: "for the role on escalations (the CTO): its own last decisions on cards of the same kind on the project, each with whether it stood or the owner overruled it; `(none yet)` without any, and empty for triage", filled: ON_A_CARD },
   { name: "event", holds: "the event the role runs on: its type and summary (`deploy.failed: the deploy of #41 failed`); empty on a schedule", filled: ON_THE_PROJECT },
   { name: "issues", holds: "the open issues the role's `only:` matches, one a line with id, title and address; `(none)` without any, and empty for a role without `only:`", filled: ON_THE_PROJECT },
   { name: "goal", holds: "the project's goal as the owner wrote it on Planning (`<project>:goal`), one paragraph; `(no goal yet)` without one", filled: ON_THE_PROJECT },
@@ -282,8 +317,8 @@ export const PLACEHOLDERS = [
 
 export type PlaceholderName = (typeof PLACEHOLDERS)[number]["name"];
 
-/** The placeholders only a card fills: what triage reads. */
-export const CARD_PLACEHOLDERS = ["card", "feed", "message", "checks", "answers", "rules"] as const satisfies readonly PlaceholderName[];
+/** The placeholders only a card fills: what triage, the CTO and the verifier read. */
+export const CARD_PLACEHOLDERS = ["card", "feed", "message", "checks", "refs", "answers", "rules", "escalation", "decisions"] as const satisfies readonly PlaceholderName[];
 
 /** The placeholders a prompt uses, each once, in the order they first appear. */
 export function placeholdersIn(prompt: string): string[] {
@@ -292,7 +327,7 @@ export function placeholdersIn(prompt: string): string[] {
 
 /** What is wrong with a role's placeholders: one that does not exist, or one its trigger leaves empty. */
 export function placeholderWarnings(prompt: string, trigger: Trigger | null, also: Role["also"] = null): string[] {
-  const at: FilledAt | null = !trigger ? null : trigger.kind === "every" || trigger.kind === "at" ? "every" : trigger.kind === "event" ? "event" : trigger.kind === "card" ? "card" : trigger.place;
+  const at: FilledAt | null = !trigger ? null : trigger.kind === "every" || trigger.kind === "at" ? "every" : trigger.kind === "event" ? "event" : trigger.kind === "card" || trigger.kind === "escalation" || trigger.kind === "follow-up" ? "card" : trigger.place;
   const where = at === "every" ? "on a schedule" : at === "event" ? "on an event" : at === "card" ? "on a card" : `at ${at}`;
   // A role on a schedule that also runs on an event (`also:`) fills the event's placeholders on that run and leaves them empty on the clock's: neither is a warning.
   const filledAt = (p: (typeof PLACEHOLDERS)[number]) => (p.filled as readonly FilledAt[]).includes(at!) || (!!also && (p.filled as readonly FilledAt[]).includes("event"));

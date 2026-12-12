@@ -6,7 +6,9 @@
 // The planner's session cannot reach Linear, so the daemon reads the issue's comments for it and
 // writes the plan it gives back into the description. Pull requests stay with the code host.
 import type { Check } from "../checks.ts";
+import { PassCancelled, passWait } from "../core/pass.ts";
 import type { Issue, Tracker } from "../core/types.ts";
+import { expected } from "../log.ts";
 import { commentsText } from "./comments.ts";
 
 export const LINEAR_API_KEY_ENV = "LINEAR_API_KEY";
@@ -54,6 +56,8 @@ interface LinearIssue {
   estimate?: number | null;
   team?: { key: string };
   state?: { type: string; name?: string };
+  completedAt?: string | null;
+  canceledAt?: string | null;
 }
 
 /** An issue as `open()` reads it: what blocks it, and its sub-issues, with whether each is still open. */
@@ -118,11 +122,17 @@ export class LinearTracker implements Tracker {
   private async gql<T>(query: string, variables: Record<string, unknown> = {}): Promise<T> {
     const key = this.key();
     if (!key) throw new Error(`${LINEAR_API_KEY_ENV} is not set: ${KEY_FIX}`);
-    const r = await this.fetch(this.endpoint, {
-      method: "POST",
-      headers: { "content-type": "application/json", authorization: key },
-      body: JSON.stringify({ query, variables }),
-      signal: AbortSignal.timeout(30_000),
+    // In a loop's pass the watchdog gave up on, the request is dropped with the pass.
+    const r = await passWait("the Linear API", (cancelled) =>
+      this.fetch(this.endpoint, {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: key },
+        body: JSON.stringify({ query, variables }),
+        signal: cancelled ? AbortSignal.any([AbortSignal.timeout(30_000), cancelled]) : AbortSignal.timeout(30_000),
+      }),
+    ).catch((e: unknown) => {
+      // Linear out of reach (`fetch failed`, a timeout) is to be expected: one line in the log, no stack.
+      throw e instanceof Error && !(e instanceof PassCancelled) ? expected(e) : e;
     });
     const body = (await r.json().catch(() => null)) as { data?: T; errors?: Array<{ message: string }> } | null;
     if (body?.errors?.length) throw new Error(`linear: ${body.errors.map((e) => e.message).join("; ").slice(0, 300)}`);
@@ -392,7 +402,7 @@ export class LinearTracker implements Tracker {
 
   /** Null only when Linear says there is no such issue; a refused key or an outage reaches the caller. */
   private async find(id: string): Promise<LinearIssue | null> {
-    const d = await this.gql<{ issue: LinearIssue | null }>(`query Issue($id: String!) { issue(id: $id) { ${ISSUE} team { key } state { type name } } }`, { id }).catch((e: Error) => {
+    const d = await this.gql<{ issue: LinearIssue | null }>(`query Issue($id: String!) { issue(id: $id) { ${ISSUE} team { key } state { type name } completedAt canceledAt } }`, { id }).catch((e: Error) => {
       if (/entity not found/i.test(e.message)) return null;
       throw e;
     });
@@ -401,7 +411,9 @@ export class LinearTracker implements Tracker {
 
   async issue(id: string): Promise<Issue | null> {
     const found = await this.find(id);
-    return found ? { ...toIssue(found), ...(found.state ? { closed: !isOpen(found.state), ...(found.state.name ? { state: found.state.name } : {}) } : {}) } : null;
+    if (!found) return null;
+    const at = found.completedAt ?? found.canceledAt;
+    return { ...toIssue(found), ...(found.state ? { closed: !isOpen(found.state), ...(found.state.name ? { state: found.state.name } : {}), ...(!isOpen(found.state) && at ? { closedAt: Date.parse(at) } : {}) } : {}) };
   }
 
   /**

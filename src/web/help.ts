@@ -71,6 +71,7 @@ export const ROLE_PLACES: Array<{ on: string; runs: string }> = [
   { on: "red", runs: "on a handed-over pull request that turns red (ci-fixer)" },
   { on: "after-merge", runs: "on a pull request once it is merged" },
   { on: "card", runs: "when a card opens, before the inbox and the phone see it (triage)" },
+  { on: "follow-up", runs: "when a merge leaves checks for you, run first on this machine (verifier)" },
   { on: "every 30m", runs: "on the project as a whole, once per period" },
 ];
 
@@ -155,7 +156,7 @@ export const CARDS: Array<{ kind: string; answer: string }> = [
   { kind: "blocked", answer: "the agent cannot go on: answer it, or acknowledge it" },
   { kind: "ready for review", answer: "a pull request handed to you: acknowledge it, merge it on Merge" },
   { kind: "plan ready", answer: "a planner wrote the plan: build it, or not yet" },
-  { kind: "stuck", answer: "a ready issue waits for an issue nobody queued: queue it too, plan it first, or skip the wait; or a run moved between accounts twice in an hour and hit its usage limit again: wait for the reset, or stop it" },
+  { kind: "stuck", answer: "ready issues wait for issues nobody queued, one card for all of them: queue those too, plan them first, or skip the wait; or a run moved between accounts twice in an hour and hit its usage limit again: wait for the reset, or stop it" },
   { kind: "failed", answer: "the run failed: retry it, or leave it" },
   { kind: "your task", answer: "an open issue labelled human task, which no agent takes: do it, then Done closes it in the tracker; Not mine sends it back to the backlog" },
 ];

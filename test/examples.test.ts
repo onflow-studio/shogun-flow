@@ -76,7 +76,7 @@ describe("the example roles", () => {
       token: "test-token",
       db,
       sessions: {} as Sessions,
-      projects: () => [{ project, repo: dir, baseBranch: "main", rolesDir, roles: () => loadRoles(BUILT_IN_ROLES, rolesDir) } as never],
+      projects: () => [{ project, repo: dir, baseBranch: "main", rolesDir, roles: () => loadRoles(BUILT_IN_ROLES, rolesDir), tracker: {}, codeHost: {} } as never],
       problems: () => [],
       mode: () => "dry",
       setMode: () => {},

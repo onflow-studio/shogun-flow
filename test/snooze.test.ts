@@ -28,6 +28,38 @@ function row(id: string, n: number, over: Partial<Run> = {}): Run {
   };
 }
 
+describe("the runs that wait for the owner", () => {
+  it("are the idle or held runs with a card only the owner closes, snoozed or not, and no other", () => {
+    const db = new Db(":memory:");
+    const ids = (project?: string) => db.waitingRuns(project).map((r) => r.id);
+    db.insertRun(row("aaaa0001", 1, { status: "idle" }));
+    db.insertRun(row("aaaa0002", 2, { status: "waiting" }));
+    db.insertRun(row("aaaa0003", 3, { status: "idle" }));
+    db.insertRun(row("aaaa0004", 4, { status: "working" }));
+    db.insertRun(row("aaaa0005", 5, { status: "idle" }));
+    db.insertRun(row("aaaa0006", 6, { status: "idle" }));
+    db.insertRun(row("aaaa0007", 7, { status: "idle", project: "acme/gadgets" }));
+    const blocked = db.openCard({ project: P, run_id: "aaaa0001", kind: "blocked", question: "No database" });
+    db.openCard({ project: P, run_id: "aaaa0002", kind: "ask", question: "Which port?" });
+    // Idle with no card (a turn that just ended, a session stopped on the usage limit): it still holds its place.
+    // At work again with its card not closed yet: it holds its place.
+    db.openCard({ project: P, run_id: "aaaa0004", kind: "idle", question: "the agent stopped" });
+    // A card triage still reads is not the owner's yet, and a report asks for no answer the run waits on.
+    db.openCard({ project: P, run_id: "aaaa0005", kind: "blocked", question: "No key", status: "pending" });
+    db.openCard({ project: P, run_id: "aaaa0006", kind: "report", question: "pull request #4 is ready" });
+    db.openCard({ project: "acme/gadgets", run_id: "aaaa0007", kind: "plan", question: "the plan is written, build it?" });
+    expect(ids(P)).toEqual(["aaaa0001", "aaaa0002"]);
+    expect(ids()).toEqual(["aaaa0001", "aaaa0002", "aaaa0007"]);
+    // Snoozed, the run waits for the owner all the same.
+    db.snoozeCard(blocked.id, Date.now() + SNOOZE_MS);
+    expect(ids(P)).toEqual(["aaaa0001", "aaaa0002"]);
+    // Answered, and the run back at work: it counts again.
+    db.closeCard(blocked.id, "answered", "use sqlite");
+    db.updateRun("aaaa0001", { status: "working" });
+    expect(ids(P)).toEqual(["aaaa0002"]);
+  });
+});
+
 describe("a snoozed card in the database", () => {
   it("leaves the open cards until its time, is listed as snoozed meanwhile, and wakes once due", () => {
     const db = new Db(":memory:");

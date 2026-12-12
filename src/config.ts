@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { z } from "zod";
 import { AGENT_CHOICES } from "./adapters/agents.ts";
 import { MACHINE_LIMITS } from "./core/dispatcher.ts";
+import { APART_MAX_MINUTES } from "./core/areas.ts";
 import { CLAUDE_EFFORTS, CODEX_EFFORTS, DEFAULT_TIERS, TIERS, type TierTable } from "./core/tiers.ts";
 import { repoPaths } from "./paths.ts";
 
@@ -128,10 +129,14 @@ export const ConfigSchema = z.object({
       maxAgents: z.number().int().min(1).max(20).default(3),
       /** How often, in seconds, the dispatcher looks for ready issues: 15 s to 10 min. */
       intervalSec: z.number().int().min(15).max(600).default(60),
-      /** New starts are held while the 1-minute load average per core is above this. */
+      /** New starts are held while the share of the CPU in use over the last minute, 0 to 1, is above this; 1 never holds. */
+      maxCpuBusy: z.number().gt(0).max(1).default(MACHINE_LIMITS.maxCpuBusy),
+      /** New starts are held while the 1-minute load average per core is above this, where the CPU's share cannot be read. */
       maxLoadPerCore: z.number().positive().default(MACHINE_LIMITS.maxLoadPerCore),
       /** New starts are held while free memory, as a share of the total, is below this. */
       minFreeMemory: z.number().min(0).max(1).default(MACHINE_LIMITS.minFreeMemory),
+      /** How many workers a session's test runners may use at once (`workerEnv`): unset = the machine's working cores shared by its cap of agents, 0 = no limit set. */
+      testWorkers: z.number().int().min(0).max(64).nullable().default(null),
       /** How many days a finished run's folder in `.shogun/runs/` is kept; the daily sweep removes older ones. Its row in the database stays. */
       keepRunsDays: z.number().int().min(1).max(3650).default(30),
       /** How many issues the pull keeps queued (to build or to plan) ahead of the builders; twice the cap when unset. */
@@ -141,6 +146,8 @@ export const ConfigSchema = z.object({
         .array(z.strictObject({ name: z.string().trim().min(1).max(40).regex(/^[a-z0-9][a-z0-9-]*$/i, "a lane's name is letters, digits and dashes"), paths: z.array(z.string().trim().min(1).max(200)).min(1).max(50) }))
         .max(20)
         .default([]),
+      /** Builders kept apart (`src/core/areas.ts`): a ready issue in an area a live builder is in lets other ready work start first, for `maxWaitMinutes` at most. `on: false` turns it off. */
+      apart: z.strictObject({ on: z.boolean().default(true), maxWaitMinutes: z.number().int().min(1).max(1440).default(APART_MAX_MINUTES) }).prefault({}),
     })
     .prefault({}),
   roles: z
@@ -155,6 +162,8 @@ export const ConfigSchema = z.object({
       off: z.array(z.string().trim().min(1).max(100)).max(100).default([]),
       /** Roles that are off unless turned on (`default: off` in their file: the maintenance roles, the security and UX reviewers), turned on here by name. */
       on: z.array(z.string().trim().min(1).max(100)).max(100).default([]),
+      /** A role's model set for this project without copying its file (`src/core/role-models.ts`): `{ "triage": { "model": "…" } }`. A role file in `.shogun/roles/` naming its own model wins; this wins over the machine's. */
+      overrides: z.record(z.string().trim().min(1).max(100), z.strictObject({ model: z.string().trim().min(1).max(200) })).optional(),
     })
     .prefault({}),
   review: z
@@ -186,6 +195,24 @@ export const ConfigSchema = z.object({
        * `.claude/commands/`, `.claude/agents/`, `.claude/hooks/`, `.codex/*.toml` and any hook script.
        */
       allowSetup: z.array(z.string().trim().min(1).max(200)).max(50).default([]),
+      /**
+       * The merge train (`src/core/train.ts`), off by default and only where auto-merge is on: reviewed
+       * pull requests are merged together on a branch of the daemon's own (`shogun/train-<n>`), the
+       * full checks run once on its pull request, and a green train merges them all in one merge.
+       * `max`: the most one train carries; `waitMinutes`: how long a train that is not full waits for
+       * more; `slow`: the checks the train owns, by name (`*` for any run of characters), which a
+       * pull request neither waits for nor is red on; `reruns`: how often a red train's failed checks
+       * are run again before it is split in two.
+       */
+      train: z
+        .object({
+          on: z.boolean().default(false),
+          max: z.number().int().min(1).max(20).default(5),
+          waitMinutes: z.number().min(0).max(120).default(3),
+          slow: z.array(z.string().trim().min(1).max(200)).max(50).default([]),
+          reruns: z.number().int().min(0).max(3).default(1),
+        })
+        .prefault({}),
     })
     .prefault({}),
   /** The tier table (`src/core/tiers.ts`): with one, an issue's tier picks each run's model and effort; without, `agent.model` does. */

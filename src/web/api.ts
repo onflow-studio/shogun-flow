@@ -93,6 +93,8 @@ export interface State {
   machine: Machine & { limits: MachineLimits };
   plan: (DispatchPlan & { at: number; error: string | null }) | null;
   runs: Run[];
+  /** How many of `runs` wait for the owner: they hold no place under the cap. */
+  waiting?: number;
   recent: FinishedRun[];
   touches: TouchStats[];
   tokens: TokenStats[];
@@ -142,7 +144,10 @@ export interface Overview {
   /** The usage limit sessions are stopped on (`Claude's usage limit, resumes ~11:00`), for the status line; null when none. */
   limit?: string | null;
   maxAgents: number;
+  /** Every open run, over every project. */
   live: number;
+  /** How many of them wait for the owner: they hold no place under the cap. */
+  waiting?: number;
   /** The runs at work in the projects the board serves. */
   runs: Run[];
   machine: (Machine & { limits: MachineLimits }) | null;
@@ -193,6 +198,8 @@ export interface MachineView {
   phone: MachinePhone;
   /** The digest's switch and times of day (`src/digest.ts`). */
   digest: { on: boolean; at: string };
+  /** The CTO (`src/core/cto.ts`): its switch for every project on the machine, and whether its day's decisions go to the phone. */
+  cto: { on: boolean; digest: boolean };
   /** Jarvis (`src/jarvis.ts`): its switch, whether it speaks up in a talk (`src/jarvis-alerts.ts`), the ElevenLabs agent it talks through, and whether the key is set. */
   jarvis: { on: boolean; interrupt: boolean; music: boolean; agentId: string | null; name: string | null; key: boolean };
   transcribe?: { available: boolean; model: string };

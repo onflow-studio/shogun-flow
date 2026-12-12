@@ -23,7 +23,7 @@ const SECTIONS = {
   agent: ["agent.kind", "agent.model", "agent.envFile", "agent.localStack", "agent.permissions"],
   roles: ["roles.review", "roles.plan", "roles.ciFixer", "roles.off", "roles.on", "merge.auto", "merge.method"],
   phone: ["notify.ntfy.enabled"],
-  dispatch: ["dispatch.maxAgents", "dispatch.intervalSec", "dispatch.maxLoadPerCore", "dispatch.minFreeMemory", "dispatch.keepRunsDays", "dispatch.pull", "review.rounds", "workspace.baseBranch", "codeHost.deployWorkflow", "codeHost.deployStatus"],
+  dispatch: ["dispatch.maxAgents", "dispatch.intervalSec", "dispatch.maxCpuBusy", "dispatch.maxLoadPerCore", "dispatch.minFreeMemory", "dispatch.testWorkers", "dispatch.keepRunsDays", "dispatch.pull", "review.rounds", "workspace.baseBranch", "codeHost.deployWorkflow", "codeHost.deployStatus"],
   labels: ["tracker.readyLabel", "tracker.planLabel", "tracker.workingLabel", "tracker.reviewLabel", "tracker.holdLabel", "tracker.nextLabel"],
 } as const;
 type SectionName = keyof typeof SECTIONS;
@@ -36,7 +36,7 @@ export type Tab = (typeof TABS)[number];
 /** The built-in roles keep the switch they had in `shogun.config.json`; a role off by default is turned on by name in `roles.on`, every other role off by name in `roles.off`. */
 const ROLE_SWITCHES: Record<string, string> = { reviewer: "roles.review", planner: "roles.plan", "ci-fixer": "roles.ciFixer" };
 
-const NUMBERS = new Set(["dispatch.maxAgents", "dispatch.intervalSec", "dispatch.maxLoadPerCore", "dispatch.minFreeMemory", "dispatch.keepRunsDays", "dispatch.pull", "review.rounds"]);
+const NUMBERS = new Set(["dispatch.maxAgents", "dispatch.intervalSec", "dispatch.maxCpuBusy", "dispatch.testWorkers", "dispatch.maxLoadPerCore", "dispatch.minFreeMemory", "dispatch.keepRunsDays", "dispatch.pull", "review.rounds"]);
 /** Linear's states when they are not named. */
 const STATE_DEFAULTS: Record<string, string> = { "tracker.workingState": "In Progress", "tracker.reviewState": "In Review" };
 
@@ -1116,7 +1116,7 @@ export function Settings({ state, tab: asked, onError, layout = "tabs", sections
 
     dispatch: () => (
       <Panel {...head("dispatch")}>
-        <Text path="dispatch.maxAgents" value={d("dispatch.maxAgents")} error={errors["dispatch.maxAgents"]} onChange={set} label="agents at once" hint="this project's cap on live runs, 1 to 20" def={defaults.dispatch.maxAgents} />
+        <Text path="dispatch.maxAgents" value={d("dispatch.maxAgents")} error={errors["dispatch.maxAgents"]} onChange={set} label="agents at once" hint="this project's cap on agents at work, 1 to 20; a run waiting for you holds no place" def={defaults.dispatch.maxAgents} />
         <Line label="machine-wide cap" hint={<>every project's runs together, 1 to 50, also on <a href="#/machine">the machine's settings</a> <Def value={view.homeDefaults.maxAgents} /></>} error={errors["home.maxAgents"]}>
           <input className="field w-56 max-md:w-full" aria-label="machine-wide cap" inputMode="numeric" value={cap} onChange={(e) => setCap(e.target.value)} />
         </Line>
@@ -1125,8 +1125,10 @@ export function Settings({ state, tab: asked, onError, layout = "tabs", sections
         <Text path="workspace.baseBranch" value={d("workspace.baseBranch")} error={errors["workspace.baseBranch"]} onChange={set} label="base branch" hint={saved.workspace.baseBranch ? "where runs start from and pull requests go, the repository's default branch when empty. it must exist here or on origin" : "where runs start from and pull requests go. it must exist here or on origin"} def={saved.workspace.baseBranch ? undefined : state.baseBranch} defOf="the repository's" />
         <Text path="codeHost.deployWorkflow" value={d("codeHost.deployWorkflow")} error={errors["codeHost.deployWorkflow"]} onChange={set} label="deploy workflow" hint="the workflow, by file name or name, whose runs on the base branch take a merge live; empty: deploys are not followed" />
         <Text path="codeHost.deployStatus" value={d("codeHost.deployStatus")} error={errors["codeHost.deployStatus"]} onChange={set} label="deploy status" hint="the commit status on the base branch that says a deploy finished, for a deployer outside the workflows; set this or the workflow, not both" />
-        <Text path="dispatch.maxLoadPerCore" value={d("dispatch.maxLoadPerCore")} error={errors["dispatch.maxLoadPerCore"]} onChange={set} label="load limit" hint="no new start while the load per core is above it" def={defaults.dispatch.maxLoadPerCore} />
+        <Text path="dispatch.maxCpuBusy" value={d("dispatch.maxCpuBusy")} error={errors["dispatch.maxCpuBusy"]} onChange={set} label="cpu limit" hint="no new start while the share of the CPU in use over the last minute is above it, 0 to 1" def={defaults.dispatch.maxCpuBusy} />
+        <Text path="dispatch.maxLoadPerCore" value={d("dispatch.maxLoadPerCore")} error={errors["dispatch.maxLoadPerCore"]} onChange={set} label="load limit" hint="only where the CPU in use cannot be read: no new start while the load per core is above it" def={defaults.dispatch.maxLoadPerCore} />
         <Text path="dispatch.minFreeMemory" value={d("dispatch.minFreeMemory")} error={errors["dispatch.minFreeMemory"]} onChange={set} label="memory limit" hint="no new start while free memory is below this share, 0 to 1" def={defaults.dispatch.minFreeMemory} />
+        <Text path="dispatch.testWorkers" value={d("dispatch.testWorkers")} error={errors["dispatch.testWorkers"]} onChange={set} label="test workers" hint="workers each session's test runners may use at once; empty: the machine's cores shared by its cap of agents; 0: no limit set" />
         <Text path="dispatch.keepRunsDays" value={d("dispatch.keepRunsDays")} error={errors["dispatch.keepRunsDays"]} onChange={set} label="keep run folders" hint="days a finished run's folder in .shogun/runs stays; its history stays on the board" def={defaults.dispatch.keepRunsDays} />
         <PullLine project={state.project} on={state.settings.pull} target={state.settings.pullTarget} onError={onError} />
         <div className="flex items-start gap-4 px-page py-4" data-goal-row>

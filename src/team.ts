@@ -1,6 +1,7 @@
 // The Team page: the owner on top of an org chart of the project's roles, each with its numbers,
 // grouped by where it runs, and the feed of what the agents are doing. Pure: the daemon reads the
 // roles, the config and the database and hands them in.
+import { modelFromWords } from "./core/role-models.ts";
 import type { Config } from "./config.ts";
 import { eventWords, slotsWords } from "./core/schedule.ts";
 import type { RulesView } from "./core/rules.ts";
@@ -34,6 +35,8 @@ export interface RoleCard {
   agent: string;
   /** The model said one way (`modelText`): the role's own or the configuration's by its short name, else `default (<what its latest run reported>)`, else `default`. */
   model: string;
+  /** Where the model was set, when a role file or a config names one (`modelFromWords`); null when the configuration's own decides. */
+  modelFrom?: string | null;
   live: number;
   runs: number;
   /** Runs that ended: done, failed or stopped. */
@@ -55,7 +58,7 @@ export interface TeamView {
 /** Where a role sits in the chart: by the place it runs in, or its schedule. */
 export function groupOf(role: Role): TeamGroup {
   if (role.trigger?.kind === "every" || role.trigger?.kind === "at" || role.trigger?.kind === "event") return "scheduled";
-  if (role.trigger?.kind === "card") return "inbox";
+  if (role.trigger?.kind === "card" || role.trigger?.kind === "escalation" || role.trigger?.kind === "follow-up") return "inbox";
   const place = placeOf(role);
   if (place === "plan") return "planning";
   if (place === "after-merge") return "after-merge";
@@ -95,6 +98,8 @@ function whenMain(t: Trigger | null): string {
   if (!t) return "on demand";
   if (t.kind === "place") return PLACE_WORDS[t.place];
   if (t.kind === "card") return "when a card opens, before you see it";
+  if (t.kind === "escalation") return "when a card would reach you, while the machine's CTO is on";
+  if (t.kind === "follow-up") return "when a merge leaves checks for you, before you see them";
   if (t.kind === "at") return slotsWords(t.slots);
   if (t.kind === "event") return eventWords(t.type);
   const m = t.text.match(/^every (\d+)([mh])/);
@@ -125,6 +130,7 @@ export function teamView({ roles, off, config, stats, rules = null }: { roles: R
       placeholderWarnings: placeholderWarnings(r.prompt, r.trigger, r.also),
       agent: r.agent ?? config.agent.kind,
       model: modelText(r.model ?? config.agent.model ?? null, s?.model ?? null),
+      modelFrom: modelFromWords(r),
       live: s?.live ?? 0,
       runs: s?.runs ?? 0,
       finished,

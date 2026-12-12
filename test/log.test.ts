@@ -5,13 +5,41 @@ import { describe, expect, it } from "vitest";
 import { Db } from "../src/core/db.ts";
 import { type DispatchPlan, planDispatch } from "../src/core/dispatcher.ts";
 import type { Issue } from "../src/core/types.ts";
-import { dispatchLine, errorText, eventLine, FileLog, formatEntry, tailLog } from "../src/log.ts";
+import { dispatchLine, errorText, eventLine, expected, FileLog, formatEntry, isExpected, isQuiet, SAME_ERROR_MS, tailLog } from "../src/log.ts";
 import { statusLog } from "../src/main.ts";
 
 const issue = (id: string): Issue => ({ id, title: `issue ${id}`, labels: [], url: "" }) as unknown as Issue;
 const plan = (p: Partial<DispatchPlan> = {}): DispatchPlan => ({ mode: "live", start: [], planning: [], waiting: [], free: 1, held: null, ...p });
 
 describe("the daemon's log", () => {
+  it("keeps one line and no stack of an error to be expected, not the same one again within the hour, and nothing of a quiet one", () => {
+    const path = join(mkdtempSync(join(tmpdir(), "shogun-log-")), "daemon.log");
+    let now = 1_700_000_000_000;
+    const log = new FileLog(path, () => new Date(now));
+    const away = () => expected(new TypeError("fetch failed"));
+    expect(errorText(away())).toBe("fetch failed");
+    // A pass a minute for two hours, two projects on a tracker out of reach.
+    for (let minute = 0; minute < 120; minute++) {
+      now += 60_000;
+      log.error("dispatch: acme/widgets", away());
+      log.error("dispatch: acme/gadgets", away());
+      log.error("dispatch: acme/widgets", expected(new Error("gh issue list: GitHub calls are paused: github.com cannot be reached, trying again shortly"), true));
+    }
+    const lines = readFileSync(path, "utf8").trimEnd().split("\n");
+    expect(lines.every((l) => !l.startsWith("    "))).toBe(true);
+    expect(lines.filter((l) => l.endsWith("error: dispatch: acme/widgets: fetch failed"))).toHaveLength(2);
+    expect(lines.filter((l) => l.endsWith("error: dispatch: acme/gadgets: fetch failed"))).toHaveLength(2);
+    expect(lines).toHaveLength(4);
+    expect(120 * 60_000).toBe(2 * SAME_ERROR_MS);
+    // Another error from the same place in between, and the expected one is a line again; any other error keeps its stack.
+    log.error("dispatch: acme/widgets", new Error("no such label"));
+    log.error("dispatch: acme/widgets", away());
+    const after = readFileSync(path, "utf8").trimEnd().split("\n");
+    expect(after.filter((l) => l.endsWith("error: dispatch: acme/widgets: fetch failed"))).toHaveLength(3);
+    expect(after.some((l) => /^ {4}at /.test(l))).toBe(true);
+    expect([isExpected(away()), isQuiet(away()), isQuiet(expected(new Error("x"), true)), isExpected(new Error("x")), isQuiet("x")]).toEqual([true, false, true, false, false]);
+  });
+
   it("appends one timestamped line per entry, the rest of an entry indented under it", () => {
     const dir = mkdtempSync(join(tmpdir(), "shogun-log-"));
     const path = join(dir, "deeper", "daemon.log");
@@ -98,6 +126,9 @@ describe("the daemon's log", () => {
     expect(line).toBe("dispatch: shogun-flow nothing ready · acme #204 waits for #331 · widgets #9 the cap of 1 is reached · 1 of 1 working");
     expect(dispatchLine([{ project: "p", plan: plan({ start: [issue("7"), issue("8")], planning: ["8"] }), live: 1, cap: 3 }])).toBe("dispatch: p starts #7, #8 (plan) · 1 of 3 working");
     expect(dispatchLine([{ project: "p", plan: plan({ mode: "dry", start: [issue("7")] }), live: 0, cap: 3 }])).toBe("dispatch: p off, would start #7");
+    // Runs waiting for the owner hold no place, and the line says so instead of counting them as working.
+    expect(dispatchLine([{ project: "p", plan: plan({ start: [issue("7")] }), live: 2, waiting: 4, cap: 6 }])).toBe("dispatch: p starts #7 · 2 of 6 working, 4 waiting for you");
+    expect(dispatchLine([{ project: "p", plan: plan(), live: 0, waiting: 6, cap: 6 }])).toBe("dispatch: p 0 of 6 working, 6 waiting for you");
     expect(dispatchLine([{ project: "p", plan: plan({ mode: "dry" }), live: 0, cap: 3 }])).toBe("dispatch: p off");
     expect(dispatchLine([{ project: "p", plan: plan(), live: 0, cap: 3, error: "gh: not logged in" }])).toBe("dispatch: p could not read its issues: gh: not logged in");
     expect(dispatchLine([])).toBe("dispatch: no project served");

@@ -107,6 +107,19 @@ export const HomeConfigSchema = z.object({
       at: z.string().trim().min(1).default("08:30, 18:30"),
     })
     .prefault({}),
+  /**
+   * The CTO (`src/core/cto.ts`): a second reader above triage, for every project on the machine. Off
+   * by default. On, a card that would reach the owner is read once more and decided when it may be;
+   * `digest` sends the day's decisions to the phone once a day, whether or not the full digest is on.
+   */
+  /** A role's model for every project on this machine (`src/core/role-models.ts`): `{ "triage": { "model": "…" } }`. A project's own role file or config wins. */
+  roles: z.record(z.string().trim().min(1).max(100), z.strictObject({ model: z.string().trim().min(1).max(200) })).optional(),
+  cto: z
+    .object({
+      on: z.boolean().default(false),
+      digest: z.boolean().default(true),
+    })
+    .optional(),
   /** Jarvis (`src/jarvis.ts`): a voice on the board to talk about every project, through an ElevenLabs agent. Off by default; the key is a secret (`ELEVENLABS_API_KEY`), never in this file. */
   jarvis: z
     .object({
@@ -134,6 +147,11 @@ export const HomeConfigSchema = z.object({
     })
     .prefault({}),
 });
+
+/** The machine's CTO as everything reads it: off unless turned on, its daily list on unless turned off. */
+export function ctoOf(home: { cto?: { on?: boolean; digest?: boolean } | undefined }): { on: boolean; digest: boolean } {
+  return { on: home.cto?.on === true, digest: home.cto?.digest !== false };
+}
 
 export type HomeConfig = Omit<z.infer<typeof HomeConfigSchema>, "transcribe"> & { transcribe?: { model: string } };
 
