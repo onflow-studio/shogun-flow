@@ -751,6 +751,8 @@ export interface VerifyRecord {
   commit?: string | null;
   checks?: VerifiedCheck[];
   why?: string;
+  /** How many sessions were started on the card: one a daemon restart cut short gets one more, two in all (`VERIFY_TRIES`). Missing on a record from before it was counted. */
+  tries?: number;
   /** The session's tokens. */
   tokens?: Usage;
 }

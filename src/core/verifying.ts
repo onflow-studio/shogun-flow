@@ -9,7 +9,7 @@ import { issueRef } from "./outcome.ts";
 import type { Role } from "./roles.ts";
 import type { TriageSessionResult } from "./triage.ts";
 import type { Card, Run, VerifiedCheck, VerifyRecord } from "./types.ts";
-import { checksIn, checksLine, checkVerify, doneNote, failedProposal, heldByVerifier, lineStep, outcomeOf, parseVerifyVerdict, verifiedCard, verifyRecord } from "./verifier.ts";
+import { checksIn, checksLine, checkVerify, doneNote, failedProposal, heldByVerifier, lineStep, outcomeOf, parseVerifyVerdict, RESTARTED, triesAgain, triesOf, verifiedCard, verifyRecord, VERIFY_TRIES } from "./verifier.ts";
 
 /** A checkout of the base branch made for one session, with the ports it may use. */
 export interface VerifyWork {
@@ -28,7 +28,7 @@ export interface VerifierDeps {
   db: {
     pendingCards(project: string): Card[];
     openCards(runId?: string, project?: string): Card[];
-    pendForVerify(id: number): boolean;
+    pendForVerify(id: number, again?: boolean): boolean;
     getCard(id: number): Card | null | undefined;
     getRun(id: string): Run | null | undefined;
     setVerify(id: number, record: VerifyRecord, text?: { question: string; detail: string }): boolean;
@@ -88,17 +88,22 @@ export class Verifier {
    * The cards a merge left that reached the owner before the verifier could run their checks (opened by an
    * older build, while the role was off, or before a restart) and that they have not answered: each goes
    * back to pending and joins the line, once, with a `verify.queued` event saying so. A card the verifier
-   * held before, whatever came of it, carries its record and is never taken again. Returns how many joined.
+   * held before carries its record and is never taken again, but one: a card whose session a daemon restart
+   * cut short (`triesAgain`) gets one more try, two sessions in all, since the restart was not the card's
+   * fault. One the verifier itself handed back stays the owner's. Returns how many joined.
    */
   catchUp(): number {
     if (!this.d.role()) return 0;
     let joined = 0;
     for (const card of this.d.db.openCards(undefined, this.d.project)) {
-      if (card.kind !== "report" || !card.run_id || card.verify || !checksIn(card.detail).length) continue;
+      const again = triesAgain(card.verify);
+      if (card.kind !== "report" || !card.run_id || (card.verify && !again) || !checksIn(card.detail).length) continue;
       const run = this.d.db.getRun(card.run_id);
-      if (!run || !this.d.db.pendForVerify(card.id)) continue;
-      this.d.db.setVerify(card.id, verifyRecord("waiting", this.now()));
-      this.d.event(run, "verify.queued", `card ${card.id}: left for the owner before the verifier could run ${the(checksIn(card.detail).length)}; it runs them now, and the card is out of the inbox until it has`);
+      if (!run || !this.d.db.pendForVerify(card.id, again)) continue;
+      const tries = triesOf(card.verify);
+      this.d.db.setVerify(card.id, verifyRecord("waiting", this.now(), again ? { tries } : {}));
+      const n = the(checksIn(card.detail).length);
+      this.d.event(run, "verify.queued", again ? `card ${card.id}: ${RESTARTED} (attempt ${tries} of ${VERIFY_TRIES}): the verifier runs ${n} once more, the last time, and the card is out of the inbox until it has` : `card ${card.id}: left for the owner before the verifier could run ${n}; it runs them now, and the card is out of the inbox until it has`);
       joined++;
     }
     if (joined) this.d.changed();
@@ -111,14 +116,17 @@ export class Verifier {
   }
 
   /**
-   * One pass of the line, from the monitor. A card left `running` by a restart goes to the owner as
-   * written. Then the oldest waiting card: started when a place is free, or over the cap once it
+   * One pass of the line, from the monitor. A card left `running` by a restart waits in the line once
+   * more (`again`), and goes to the owner as written when its second session was cut short too. Then the oldest waiting card: started when a place is free, or over the cap once it
    * waited long enough; given up once it waited too long or the role is off (`lineStep`). Returns the
    * session's work when one started, for a test to wait on.
    */
   pass(): Promise<void> | null {
-    const held = this.d.db.pendingCards(this.d.project).filter((c) => heldByVerifier(c));
-    for (const card of held) if (card.verify!.state === "running" && card.id !== this.busy) this.giveUp(card, "the daemon restarted while its checks ran");
+    const pending = () => this.d.db.pendingCards(this.d.project).filter((c) => heldByVerifier(c));
+    let held = pending();
+    const cut = held.filter((c) => c.verify!.state === "running" && c.id !== this.busy);
+    for (const card of cut) this.again(card);
+    if (cut.length) held = pending();
     if (this.busy !== null) return null;
     for (const card of held.filter((c) => c.verify!.state === "waiting")) {
       const run = card.run_id ? (this.d.db.getRun(card.run_id) ?? null) : null;
@@ -135,8 +143,9 @@ export class Verifier {
       }
       if (step.do === "wait") return null;
       this.busy = card.id;
-      this.d.db.setVerify(card.id, verifyRecord("running", this.now()));
-      this.d.event(run, "verify.start", `card ${card.id}: the verifier runs ${the(checksIn(card.detail).length)} a merge left${step.over ? `, over the cap: it waited ${span(waited)} for a free place` : ""}`);
+      const tries = triesOf(card.verify) + 1;
+      this.d.db.setVerify(card.id, verifyRecord("running", this.now(), { tries }));
+      this.d.event(run, "verify.start", `card ${card.id}: the verifier runs ${the(checksIn(card.detail).length)} a merge left${tries > 1 ? ` (attempt ${tries} of ${VERIFY_TRIES})` : ""}${step.over ? `, over the cap: it waited ${span(waited)} for a free place` : ""}`);
       return this.read(card, run, role!)
         .catch((e) => this.giveUp(card, String((e as Error)?.message ?? e)))
         .finally(() => {
@@ -149,11 +158,25 @@ export class Verifier {
     return null;
   }
 
+  /**
+   * A daemon restart cut the card's session short, which is not the card's fault: it waits in the line for one
+   * more session, said in a `verify.again` event. Cut short again, after `VERIFY_TRIES` sessions in all, it goes
+   * to the owner as written.
+   */
+  private again(card: Card): void {
+    const tries = triesOf(card.verify);
+    if (tries >= VERIFY_TRIES) return this.giveUp(card, `${RESTARTED} again, after ${tries} attempts`);
+    this.d.db.setVerify(card.id, verifyRecord("waiting", this.now(), { tries }));
+    const run = card.run_id ? this.d.db.getRun(card.run_id) : null;
+    if (run) this.d.event(run, "verify.again", `card ${card.id}: ${RESTARTED} (attempt ${tries} of ${VERIFY_TRIES}): the verifier runs ${the(checksIn(card.detail).length)} once more, the last time`);
+    this.d.changed();
+  }
+
   /** The card goes to the owner as written: the verifier itself failed, or never got to it. */
   private giveUp(card: Card, why: string): void {
     const now = this.d.db.getCard(card.id);
     if (!now || !heldByVerifier(now)) return;
-    this.d.db.setVerify(card.id, verifyRecord("error", this.now(), { why }));
+    this.d.db.setVerify(card.id, verifyRecord("error", this.now(), { why, ...(now.verify?.tries ? { tries: now.verify.tries } : {}) }));
     const run = card.run_id ? this.d.db.getRun(card.run_id) : null;
     if (run) this.d.event(run, "verify.error", `card ${card.id}: ${why}: the card goes to the owner as written`);
     this.d.handOn(this.d.db.getCard(card.id)!);
@@ -192,7 +215,7 @@ export class Verifier {
    */
   private async apply(card: Card, run: Run, checks: VerifiedCheck[], commit: string | null, tokens: Pick<VerifyRecord, "tokens">): Promise<void> {
     const outcome = outcomeOf(checks);
-    const record = verifyRecord(outcome, this.now(), { commit, checks, ...tokens });
+    const record = verifyRecord(outcome, this.now(), { commit, checks, ...tokens, ...(card.verify?.tries ? { tries: card.verify.tries } : {}) });
     const pr = run.pr != null ? `pull request #${run.pr}` : "the merge";
     if (outcome === "done") {
       this.d.db.setVerify(card.id, record);

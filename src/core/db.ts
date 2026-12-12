@@ -60,6 +60,23 @@ CREATE TABLE IF NOT EXISTS account_usage (
 );
 `;
 
+/**
+ * What the board reads on every load, found by an index instead of a walk over every run, card or event. Made
+ * after the migrations, since some name columns an older table gets there. A run's row is large (its last message),
+ * so a walk over the runs costs far more than their count suggests.
+ */
+const INDEXES = `
+CREATE INDEX IF NOT EXISTS runs_status ON runs (status, project);
+CREATE INDEX IF NOT EXISTS runs_merged ON runs (merged_at);
+CREATE INDEX IF NOT EXISTS runs_project_pr ON runs (project, pr);
+CREATE INDEX IF NOT EXISTS runs_project_role ON runs (project, role, started_at, status);
+CREATE INDEX IF NOT EXISTS runs_followed ON runs (ended_at) WHERE outcome = 'ready' AND merged_at IS NULL AND pr_closed_at IS NULL;
+CREATE INDEX IF NOT EXISTS events_project_ts ON events (project, ts);
+CREATE INDEX IF NOT EXISTS events_project_type ON events (project, type, id);
+CREATE INDEX IF NOT EXISTS cards_status ON cards (status, project);
+CREATE INDEX IF NOT EXISTS cards_run ON cards (run_id);
+`;
+
 type Row = Record<string, unknown>;
 
 /** The event types a touch can be: the sweep keeps them, since touches are counted from them alone. */
@@ -122,7 +139,19 @@ export class Db {
     if (!metricColumns.includes("cpu")) this.db.exec("ALTER TABLE metrics ADD COLUMN cpu REAL");
     // The places each project held beside the machine's count: null on the samples from before they were kept.
     if (!metricColumns.includes("projects")) this.db.exec("ALTER TABLE metrics ADD COLUMN projects TEXT");
+    // One at a time: a table from long ago that lacks a column an index names goes without that index.
+    for (const sql of INDEXES.split("\n").filter(Boolean)) {
+      try {
+        this.db.exec(sql);
+        this.followed ||= sql.includes(" runs_followed ");
+      } catch {
+        // the reads fall back to a walk
+      }
+    }
   }
+
+  /** Whether the index over the handed-over pull requests was made: `followedRuns` names it, since the planner prefers a far larger one. */
+  private followed = false;
 
   /**
    * Cards once belonged to a run (`run_id NOT NULL`); the dispatcher's own are about an issue.
@@ -174,7 +203,7 @@ export class Db {
 
   /** Live runs, of one project or of every one. */
   liveRuns(project?: string): Run[] {
-    return (this.db.prepare(`SELECT * FROM runs WHERE status IN (${LIVE.map(() => "?").join(",")}) AND (? IS NULL OR project = ?) ORDER BY started_at`).all(...LIVE, project ?? null, project ?? null) as Row[]).map(run);
+    return (this.db.prepare(`SELECT * FROM runs WHERE status IN (${LIVE.map(() => "?").join(",")}) AND (? IS NULL OR project = ?) ORDER BY started_at, rowid`).all(...LIVE, project ?? null, project ?? null) as Row[]).map(run);
   }
 
   /**
@@ -184,13 +213,13 @@ export class Db {
    */
   waitingRuns(project?: string): Run[] {
     return (this.db
-      .prepare(`SELECT * FROM runs WHERE status IN ('idle', 'waiting') AND (? IS NULL OR project = ?) AND EXISTS (SELECT 1 FROM cards WHERE cards.run_id = runs.id AND cards.status = 'open' AND cards.kind IN (${OWNER_WAITS.map(() => "?").join(",")})) ORDER BY started_at`)
+      .prepare(`SELECT * FROM runs WHERE status IN ('idle', 'waiting') AND (? IS NULL OR project = ?) AND EXISTS (SELECT 1 FROM cards WHERE cards.run_id = runs.id AND cards.status = 'open' AND cards.kind IN (${OWNER_WAITS.map(() => "?").join(",")})) ORDER BY started_at, rowid`)
       .all(project ?? null, project ?? null, ...OWNER_WAITS) as Row[]).map(run);
   }
 
   /** Every run on a pull request, oldest first. */
   prRuns(project: string, pr: number): Run[] {
-    return (this.db.prepare("SELECT * FROM runs WHERE project = ? AND pr = ? ORDER BY started_at").all(project, pr) as Row[]).map(run);
+    return (this.db.prepare("SELECT * FROM runs WHERE project = ? AND pr = ? ORDER BY started_at, rowid").all(project, pr) as Row[]).map(run);
   }
 
   /** Every run on an issue, oldest first. */
@@ -247,15 +276,20 @@ export class Db {
 
   /** Each role's runs in a project: how many, live now, done, failed or stopped, and the owner's touches on them. */
   roleStats(project: string): RoleStats[] {
-    return (this.db
+    // Three small reads instead of one over every run's whole row: the counts come off the index alone, the touches
+    // from the project's few touch events, and each role's model from its newest run that reported one.
+    const counts = this.db
       .prepare(
         `SELECT r.role, COUNT(*) AS runs, SUM(r.status IN (${LIVE.map(() => "?").join(",")})) AS live,
-           SUM(r.status = 'done') AS done, SUM(r.status = 'failed') AS failed, SUM(r.status = 'stopped') AS stopped,
-           COALESCE(SUM((SELECT COUNT(*) FROM events e WHERE e.run_id = r.id AND ${TOUCH})), 0) AS touches,
-           (SELECT m.model FROM runs m WHERE m.project = r.project AND m.role = r.role AND m.model IS NOT NULL ORDER BY m.started_at DESC LIMIT 1) AS model
-         FROM runs r WHERE r.project = ? GROUP BY r.role`,
+           SUM(r.status = 'done') AS done, SUM(r.status = 'failed') AS failed, SUM(r.status = 'stopped') AS stopped
+         FROM runs r WHERE r.project = ? GROUP BY r.role ORDER BY r.role`,
       )
-      .all(...LIVE, project) as Row[]).map((r) => ({ role: String(r.role), runs: Number(r.runs), live: Number(r.live), done: Number(r.done), failed: Number(r.failed), stopped: Number(r.stopped), touches: Number(r.touches), model: (r.model as string | null) ?? null }));
+      .all(...LIVE, project) as Row[];
+    const touches = new Map(
+      (this.db.prepare(`SELECT r.role, COUNT(*) AS touches FROM events e JOIN runs r ON r.id = e.run_id WHERE e.project = ? AND r.project = ? AND ${TOUCH} GROUP BY r.role`).all(project, project) as Row[]).map((r) => [String(r.role), Number(r.touches)]),
+    );
+    const model = this.db.prepare("SELECT model FROM runs WHERE project = ? AND role = ? AND model IS NOT NULL ORDER BY started_at DESC LIMIT 1");
+    return counts.map((r) => ({ role: String(r.role), runs: Number(r.runs), live: Number(r.live), done: Number(r.done), failed: Number(r.failed), stopped: Number(r.stopped), touches: touches.get(String(r.role)) ?? 0, model: ((model.get(project, String(r.role)) as { model: string } | undefined)?.model ?? null) }));
   }
 
   /** The runs live now or ended since `since`, newest first, each with its latest events of these types, newest first. */
@@ -280,12 +314,12 @@ export class Db {
 
   /** Runs that handed a ready pull request over which is neither merged nor closed yet. */
   followedRuns(project?: string): Run[] {
-    return (this.db.prepare("SELECT * FROM runs WHERE outcome = 'ready' AND pr IS NOT NULL AND merged_at IS NULL AND pr_closed_at IS NULL AND (? IS NULL OR project = ?) ORDER BY ended_at").all(project ?? null, project ?? null) as Row[]).map(run);
+    return (this.db.prepare(`SELECT * FROM runs ${this.followed ? "INDEXED BY runs_followed" : ""} WHERE outcome = 'ready' AND pr IS NOT NULL AND merged_at IS NULL AND pr_closed_at IS NULL AND (? IS NULL OR project = ?) ORDER BY ended_at, rowid`).all(project ?? null, project ?? null) as Row[]).map(run);
   }
 
   /** Ended runs that did not hand their pull request over (stopped, changes, review), on a pull request no run saw merged or closed. */
   unsettledRuns(project?: string): Run[] {
-    return (this.db.prepare("SELECT * FROM runs r WHERE outcome IS NOT 'ready' AND ended_at IS NOT NULL AND pr IS NOT NULL AND merged_at IS NULL AND pr_closed_at IS NULL AND (? IS NULL OR project = ?) AND NOT EXISTS (SELECT 1 FROM runs s WHERE s.project = r.project AND s.pr = r.pr AND (s.merged_at IS NOT NULL OR s.pr_closed_at IS NOT NULL)) ORDER BY ended_at").all(project ?? null, project ?? null) as Row[]).map(run);
+    return (this.db.prepare("SELECT * FROM runs r WHERE outcome IS NOT 'ready' AND ended_at IS NOT NULL AND pr IS NOT NULL AND merged_at IS NULL AND pr_closed_at IS NULL AND (? IS NULL OR project = ?) AND NOT EXISTS (SELECT 1 FROM runs s WHERE s.project = r.project AND s.pr = r.pr AND (s.merged_at IS NOT NULL OR s.pr_closed_at IS NOT NULL)) ORDER BY ended_at, r.rowid").all(project ?? null, project ?? null) as Row[]).map(run);
   }
 
   /** The revert pull request opened for a merged one and not closed; null when there is none. */
@@ -308,7 +342,7 @@ export class Db {
 
   /** Runs whose pull request merged since `since`, oldest first. */
   mergedRuns(since: number, project?: string): Run[] {
-    return (this.db.prepare("SELECT * FROM runs WHERE merged_at >= ? AND pr IS NOT NULL AND (? IS NULL OR project = ?) ORDER BY started_at").all(since, project ?? null, project ?? null) as Row[]).map(run);
+    return (this.db.prepare("SELECT * FROM runs WHERE merged_at >= ? AND pr IS NOT NULL AND (? IS NULL OR project = ?) ORDER BY started_at, rowid").all(since, project ?? null, project ?? null) as Row[]).map(run);
   }
 
   /** A run's latest events of these types, newest first: enough for its newest feed line to be summed up. */
@@ -331,6 +365,8 @@ export class Db {
 
   /** The pull requests the daemon merged on its own since `since` (auto-merge, not the owner). */
   autoMergedPrs(since: number, project?: string): number[] {
+    // An event carries its run's project: asked for one project, only that project's events since then are read.
+    if (project) return (this.db.prepare(`SELECT DISTINCT p.pr FROM events e JOIN runs p ON p.id = e.run_id WHERE e.project = ? AND e.ts >= ? AND p.pr IS NOT NULL AND ${MERGED_ON_ITS_OWN} AND p.project = ?`).all(project, since, project) as Array<{ pr: number }>).map((r) => r.pr);
     return (this.db.prepare(`SELECT DISTINCT p.pr FROM events e JOIN runs p ON p.id = e.run_id WHERE e.ts >= ? AND p.pr IS NOT NULL AND ${MERGED_ON_ITS_OWN} AND (? IS NULL OR p.project = ?)`).all(since, project ?? null, project ?? null) as Array<{ pr: number }>).map((r) => r.pr);
   }
 
@@ -442,6 +478,23 @@ export class Db {
       .get(since, project ?? null, project ?? null) as unknown as Usage;
   }
 
+  /** Tokens of the runs started since `since`, by project, in one read: the overview's row per project. */
+  tokensSinceBy(since: number): Map<string, Usage> {
+    const rows = this.db
+      .prepare(
+        `SELECT project, COALESCE(SUM(tokens_in), 0) AS input, COALESCE(SUM(tokens_out), 0) AS output, COALESCE(SUM(tokens_cache_read), 0) AS cacheRead, COALESCE(SUM(tokens_cache_write), 0) AS cacheWrite
+         FROM runs WHERE started_at >= ? GROUP BY project`,
+      )
+      .all(since) as unknown as Array<Usage & { project: string }>;
+    return new Map(rows.map(({ project, ...u }) => [project, u]));
+  }
+
+  /** When the project's latest ended run ended; null when none has. */
+  lastEnded(project: string): number | null {
+    const r = this.db.prepare(`SELECT MAX(ended_at) AS at FROM runs WHERE project = ? AND status NOT IN (${LIVE.map(() => "?").join(",")})`).get(project, ...LIVE) as { at: number | null };
+    return r.at ?? null;
+  }
+
   /** Finished runs whose session and workspace have not been let go yet. */
   /** The runs that worked in any of these folders, newest first: what a worktree left behind belongs to. */
   runsIn(project: string, workdirs: string[]): Run[] {
@@ -455,7 +508,7 @@ export class Db {
 
   /** This project's finished runs that ended before `before`, oldest first. */
   endedBefore(project: string, before: number): Run[] {
-    return (this.db.prepare(`SELECT * FROM runs WHERE project = ? AND status NOT IN (${LIVE.map(() => "?").join(",")}) AND ended_at < ? ORDER BY ended_at`).all(project, ...LIVE, before) as Row[]).map(run);
+    return (this.db.prepare(`SELECT * FROM runs WHERE project = ? AND status NOT IN (${LIVE.map(() => "?").join(",")}) AND ended_at < ? ORDER BY ended_at, rowid`).all(project, ...LIVE, before) as Row[]).map(run);
   }
 
   // ---- events ----
@@ -676,8 +729,8 @@ export class Db {
    */
   openCards(runId?: string, project?: string, pending = false, now = Date.now()): Card[] {
     const rows = this.db
-      .prepare("SELECT * FROM cards WHERE kind != 'suggestion' AND (status = 'open' OR (? AND status = 'pending')) AND (snoozed_until IS NULL OR snoozed_until <= ?) AND (? IS NULL OR run_id = ?) AND (? IS NULL OR project = ?) ORDER BY id")
-      .all(pending ? 1 : 0, now, runId ?? null, runId ?? null, project ?? null, project ?? null);
+      .prepare("SELECT * FROM cards WHERE kind != 'suggestion' AND status IN ('open', ?) AND (snoozed_until IS NULL OR snoozed_until <= ?) AND (? IS NULL OR run_id = ?) AND (? IS NULL OR project = ?) ORDER BY id")
+      .all(pending ? "pending" : "open", now, runId ?? null, runId ?? null, project ?? null, project ?? null);
     return (rows as Row[]).map(card);
   }
 
@@ -814,9 +867,12 @@ export class Db {
     return this.db.prepare("UPDATE cards SET status = 'pending' WHERE id = ? AND status = 'open' AND cto IS NULL").run(id).changes > 0;
   }
 
-  /** An open card the verifier never held goes back to pending for it. False when it is not open or carries a record of the verifier's. */
-  pendForVerify(id: number): boolean {
-    return this.db.prepare("UPDATE cards SET status = 'pending' WHERE id = ? AND status = 'open' AND verify IS NULL").run(id).changes > 0;
+  /**
+   * An open card the verifier never held goes back to pending for it. False when it is not open or carries a record
+   * of the verifier's; with `again`, the record is no bar: a card whose session a daemon restart cut short.
+   */
+  pendForVerify(id: number, again = false): boolean {
+    return this.db.prepare("UPDATE cards SET status = 'pending' WHERE id = ? AND status = 'open' AND (verify IS NULL OR ?)").run(id, again ? 1 : 0).changes > 0;
   }
 
   /** A pending card nobody reads any more opens as it is, for the owner. */

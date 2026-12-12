@@ -4,7 +4,7 @@
 // when the role runs: a place in the pipeline, a schedule, or `card` (when a card opens: triage).
 import { type ModelFrom, type ModelSets, withModels } from "./role-models.ts";
 import { createHash } from "node:crypto";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { splitCodex } from "./auto.ts";
 import { eventWords, parseSlots, parseSpan, slotsText, type Slot } from "./schedule.ts";
@@ -196,6 +196,26 @@ function parseOnly(text: string): Role["only"] {
   return out.label || out.state ? out : null;
 }
 
+/** Each role file as last read, by where it is: the roles are asked for many times a second, the files change once in a while. */
+const readRoles = new Map<string, { stamp: string; role: Role }>();
+
+/**
+ * One role file, read and parsed again only when the file changed (its time, size or inode); each call gets
+ * a copy of its own, since `loadRoles` writes the model and a refusal onto what it returns.
+ */
+function readRole(dir: string, file: string, source: Role["source"]): Role {
+  const path = join(dir, file);
+  const key = `${source}:${path}`;
+  const st = statSync(path, { bigint: true });
+  const stamp = `${st.mtimeNs}:${st.size}:${st.ino}`;
+  let kept = readRoles.get(key);
+  if (kept?.stamp !== stamp) {
+    kept = { stamp, role: parseRole(file, readFileSync(path, "utf8"), source) };
+    readRoles.set(key, kept);
+  }
+  return { ...kept.role };
+}
+
 /** `models`: what the project's and the machine's configs set per role (`withModels`); a repository role file's own `model:` wins over both. */
 export function loadRoles(builtInDir: string, repoDir: string, models?: ModelSets): Role[] {
   const roles = new Map<string, Role>();
@@ -205,7 +225,7 @@ export function loadRoles(builtInDir: string, repoDir: string, models?: ModelSet
   ] as const) {
     if (!existsSync(dir)) continue;
     for (const f of readdirSync(dir).filter((f) => f.endsWith(".md")).sort()) {
-      const role = parseRole(f, readFileSync(join(dir, f), "utf8"), source);
+      const role = readRole(dir, f, source);
       roles.set(role.name, role);
     }
   }

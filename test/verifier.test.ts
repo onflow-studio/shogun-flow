@@ -6,8 +6,8 @@ import { followUpDetail, leftForOwner } from "../src/core/outcome.ts";
 import { portRange, slotRange, STACK_SLOTS } from "../src/core/ports.ts";
 import { parseProposals } from "../src/core/proposals.ts";
 import { loadRoles, parseRole, placeholderWarnings, roleOnFollowUps, triggerText } from "../src/core/roles.ts";
-import type { VerifiedCheck } from "../src/core/types.ts";
-import { checksIn, checksLine, checksText, checkVerify, doneNote, failedProposal, heldByVerifier, lineStep, mergedHead, outcomeOf, parseVerifyVerdict, VERIFY_PLACE_WAIT_MS, VERIFY_WAIT_MAX_MS, verifiedCard, verifierPorts, verifierStack, verifyRecord } from "../src/core/verifier.ts";
+import type { VerifiedCheck, VerifyRecord } from "../src/core/types.ts";
+import { checksIn, checksLine, checksText, checkVerify, doneNote, failedProposal, heldByVerifier, lineStep, mergedHead, outcomeOf, parseVerifyVerdict, VERIFY_PLACE_WAIT_MS, VERIFY_WAIT_MAX_MS, verifiedCard, verifierPorts, verifierStack, verifyRecord, RESTARTED, triesAgain, triesOf, VERIFY_TRIES } from "../src/core/verifier.ts";
 import { whenText } from "../src/team.ts";
 
 const CHECKS = ["build the web image locally", "run its migrator against a local database", "open a diagram in the lesson editor and confirm the type label shows"];
@@ -259,5 +259,33 @@ describe("the session's ports", () => {
     expect(verifierStack(null, "darwin")).toMatch(/cannot bind a port or reach localhost.*`yours`.*in `missing`.*agent\.localStack/);
     expect(verifierStack("42490-42499", "darwin")).toMatch(/SHOGUN_PORTS \(42490-42499; PORT holds the first\).*Docker itself is closed/);
     expect(verifierStack("42490-42499", "linux")).toMatch(/in one command\.$/);
+  });
+});
+
+describe("a second try", () => {
+  const record = (over: Partial<VerifyRecord>): VerifyRecord => ({ state: "error", by: "verifier", at: 1, ...over });
+
+  it("counts the sessions started on a card, one for a record from before they were counted", () => {
+    expect(triesOf(null)).toBe(0);
+    expect(triesOf(record({ state: "waiting" }))).toBe(0);
+    expect(triesOf(record({ state: "running" }))).toBe(1);
+    expect(triesOf(record({ state: "error", why: RESTARTED }))).toBe(1);
+    expect(triesOf(record({ state: "waiting", tries: 1 }))).toBe(1);
+    expect(triesOf(record({ state: "running", tries: 2 }))).toBe(2);
+  });
+
+  it("is for a card a daemon restart cut short, once: two sessions in all", () => {
+    expect(VERIFY_TRIES).toBe(2);
+    expect(triesAgain(record({ why: RESTARTED }))).toBe(true);
+    expect(triesAgain(record({ why: RESTARTED, tries: 1 }))).toBe(true);
+    expect(triesAgain(record({ why: RESTARTED, tries: 2 }))).toBe(false);
+    expect(triesAgain(record({ why: `${RESTARTED} again, after 2 attempts`, tries: 2 }))).toBe(false);
+  });
+
+  it("is never for a card the verifier itself handed back", () => {
+    expect(triesAgain(null)).toBe(false);
+    expect(triesAgain(record({ why: "no verdict on the session's last line" }))).toBe(false);
+    expect(triesAgain(record({ why: "it waited 45 min for the verifier" }))).toBe(false);
+    for (const state of ["yours", "failed", "done", "waiting", "running"] as const) expect(triesAgain(record({ state, why: RESTARTED }))).toBe(false);
   });
 });

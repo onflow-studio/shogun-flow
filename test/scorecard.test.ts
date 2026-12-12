@@ -1,3 +1,5 @@
+import { readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { createElement as h } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
@@ -235,5 +237,27 @@ describe("the scorecard on the board", () => {
     expect(html).toContain('data-group="pull requests"');
     expect(html).toMatch(/data-row="reached".*?data-spark="reached".*?>1<.*?>1<.*?>2</s);
     expect(html).toContain("cards that reached you, day by day");
+  });
+
+  it("keeps its first and last columns off the page's edges, and scrolls in its own pane when too narrow", () => {
+    const html = renderToStaticMarkup(h(ScoreTable, { score: scorecard(input({ cards: [card()] })) }));
+    // Every cell of the first column starts a page's padding in, every cell of the last ends one before the edge.
+    const rows = html.match(/<tr[^>]*>.*?<\/tr>/gs)!;
+    expect(rows.length).toBeGreaterThan(3);
+    for (const tr of rows) {
+      const cells = tr.match(/<t[hd][^>]*>/g)!;
+      expect(cells[0]).toMatch(/class="[^"]*\bpl-page\b/);
+      if (cells.length > 1) expect(cells.at(-1)).toMatch(/class="[^"]*\bpr-page\b/);
+    }
+    expect(html).toMatch(/^<div class="overflow-x-auto"><table/);
+  });
+
+  it("uses no page-padding class the stylesheet does not define: a name with no rule pads nothing, and the text sits under the rail's edge", () => {
+    const web = join(import.meta.dirname, "../src/web");
+    const css = readFileSync(join(web, "index.css"), "utf8");
+    const used = new Set<string>();
+    for (const f of readdirSync(web).filter((f) => f.endsWith(".tsx"))) for (const m of readFileSync(join(web, f), "utf8").matchAll(/(?<![\w-])((?:p|m)[xytrblse]?-page)(?![\w-])/g)) used.add(m[1]!);
+    expect([...used].sort()).toEqual(expect.arrayContaining(["pl-page", "pr-page", "px-page"]));
+    for (const name of used) expect(css, name).toContain(`@utility ${name} {`);
   });
 });
