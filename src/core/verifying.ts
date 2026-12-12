@@ -205,7 +205,11 @@ export class Verifier {
     const failed = checks.filter((c) => c.status === "failed");
     const mine = checks.filter((c) => c.status === "yours");
     if (outcome === "failed") this.d.event(run, "verify.red", `${pr}: ${failed.length === 1 ? "a check" : `${failed.length} checks`} failed when the verifier ran ${failed.length === 1 ? "it" : "them"}: ${checksLine(failed.map((c) => ({ check: c.check, status: c.status, ...(c.saw ? { why: c.saw } : {}) })))}`);
-    else this.d.event(run, "verify.yours", `${pr}: ${mine.length} of ${checks.length} checks left for the owner, the verifier did the rest: ${checksLine(mine)}`);
+    else if (mine.length === checks.length) {
+      const part = mine.filter((c) => c.command).length;
+      const none = checks.length === 1 ? "could not finish the check" : `finished none of the ${checks.length} checks`;
+      this.d.event(run, "verify.yours", `${pr}: the verifier ${none}${part ? ` (it made part of ${checks.length === 1 ? "it" : part})` : ""}; missing: ${checksLine(mine)}`);
+    } else this.d.event(run, "verify.yours", `${pr}: ${mine.length} of ${checks.length} checks left for the owner, the verifier did the rest; missing: ${checksLine(mine)}`);
     const block = outcome === "failed" ? failedProposal(issueRef(run.issue), run.pr ?? null, checks) : null;
     if (block && this.d.propose) await this.d.propose(block, run).catch((e) => this.d.event(run, "verify.warn", `no follow-up issue was suggested: ${String((e as Error)?.message ?? e)}`));
     this.d.handOn(this.d.db.getCard(card.id)!);

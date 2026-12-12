@@ -21,7 +21,7 @@ export const VERIFY_PLACE_WAIT_MS = 20 * 60_000;
 export const VERIFY_WAIT_MAX_MS = 2 * 3_600_000;
 
 /** What a record's text is cut at: evidence is a few lines, not a log. */
-const MAX = { command: 300, lines: 6, line: 240, saw: 400, why: 200, question: 600 };
+const MAX = { command: 300, lines: 6, line: 240, saw: 400, why: 200, missing: 200, question: 600 };
 
 const oneLine = (text: string) => text.replace(/\s+/g, " ").trim();
 const cut = (text: string, max: number) => (text.length <= max ? text : `${text.slice(0, max - 1).trimEnd()}…`);
@@ -47,6 +47,8 @@ export interface ClaimedCheck {
   lines: string[];
   saw: string;
   why: string;
+  /** For `yours`: exactly what the session lacked to run the check. */
+  missing: string;
 }
 
 export interface VerifyVerdict {
@@ -82,6 +84,7 @@ export function parseVerifyVerdict(text: string): VerifyVerdict | null {
       lines: out.map((l) => cut(l.replace(/\s+$/, ""), MAX.line)).filter((l) => l.trim()).slice(0, MAX.lines),
       saw: cut(oneLine(str(c.saw)), MAX.saw),
       why: cut(oneLine(str(c.why)), MAX.why),
+      missing: cut(oneLine(str(c.missing)), MAX.missing),
     });
   }
   return { checks };
@@ -102,7 +105,9 @@ const HARD_WORDS: Record<string, string> = { secret: "a secret or a credential",
  * output, with a command that proves nothing (`echo`, `… || true`), or with evidence saying it did
  * not run; a `done` on a check that names production, a secret, money or deleting data (`hardLine`:
  * the session's sandbox reaches none of them, so it cannot have checked it there); a `failed`
- * without what it saw. A `yours` without a reason gets one.
+ * without what it saw. A `yours` without a reason gets one; it keeps what was missing as the session
+ * named it, and the part of the check it could make (a read of the code or of GitHub) when that
+ * comes with a command that proves something and its output.
  */
 export function checkVerify(v: VerifyVerdict, checks: string[]): { checks: VerifiedCheck[] } | { refused: string } {
   if (!checks.length) return { refused: "the card lists no check" };
@@ -118,8 +123,12 @@ export function checkVerify(v: VerifyVerdict, checks: string[]): { checks: Verif
     checks: checks.map((check, i) => {
       const c = seen.get(i + 1);
       if (!c) return yours(check, "the verifier said nothing of it");
-      if (c.status === "yours") return yours(check, c.why || "the verifier gave no reason");
       const ran = { ...(c.command ? { command: c.command } : {}), ...(c.lines.length ? { lines: c.lines } : {}) };
+      if (c.status === "yours") {
+        // The part it could make stands only with a command that proves something and its output: words alone are dropped.
+        const part = c.command && c.lines.length && !PROVES_NOTHING.test(c.command) ? { ...(c.saw ? { saw: c.saw } : {}), ...ran } : {};
+        return { ...yours(check, c.why || c.missing || "the verifier gave no reason"), ...(c.missing && c.why && c.missing !== c.why ? { missing: c.missing } : {}), ...part };
+      }
       if (c.status === "failed") {
         if (!c.saw && !c.lines.length) return yours(check, "the verifier said it failed and showed nothing: check it yourself");
         return { check, status: "failed", saw: c.saw || c.lines[0]!, ...ran };
@@ -148,6 +157,11 @@ function evidenceLines(c: VerifiedCheck): string[] {
   return [...(c.saw ? [`  saw: ${c.saw}`] : []), ...(c.command ? [`  ran: ${c.command}`] : []), ...(c.lines ?? []).map((l) => `  > ${l}`)];
 }
 
+/** Under a check left for the owner: what was missing to run it here, then the part the verifier could make and what it showed. */
+function yoursLines(c: VerifiedCheck): string[] {
+  return [...(c.missing ? [`  missing: ${c.missing}`] : []), ...(c.command ? [...(c.saw ? [`  what it could check: ${c.saw}`] : []), `  ran: ${c.command}`, ...(c.lines ?? []).map((l) => `  > ${l}`)] : [])];
+}
+
 /** The card's first line up to `is merged`, as `finishMerged` wrote it: what stays when the rest is rewritten. */
 export function mergedHead(question: string): string {
   const first = question.split("\n")[0]!;
@@ -157,7 +171,8 @@ export function mergedHead(question: string): string {
 
 /**
  * The card as it reaches the owner after the verifier: what failed first, each with what was seen
- * and the command, then what is still theirs with why, then what was verified with its evidence.
+ * and the command, then what is still theirs with why, what was missing to run it here and the part
+ * the verifier could make, then what was verified with its evidence.
  * The detail still opens with `FOLLOW_UP_HEAD`, so it stays the card a merge left (`leftForOwner`).
  */
 export function verifiedCard(question: string, checks: VerifiedCheck[], commit: string | null = null): { question: string; detail: string } {
@@ -172,7 +187,7 @@ export function verifiedCard(question: string, checks: VerifiedCheck[], commit: 
   ];
   const sections = [
     ...(failed.length ? [["Failed when the verifier ran it:", ...failed.flatMap((c) => [`- ${c.check}`, ...evidenceLines(c)])]] : []),
-    ...(mine.length ? [["Left for you:", ...mine.map((c) => `- ${c.check}${c.why ? ` (${c.why})` : ""}`)]] : []),
+    ...(mine.length ? [["Left for you:", ...mine.flatMap((c) => [`- ${c.check}${c.why ? ` (${c.why})` : ""}`, ...yoursLines(c)])]] : []),
     ...(done.length ? [[`Verified${commit ? ` at ${commit.slice(0, 7)}` : ""}:`, ...done.flatMap((c) => [`- ${c.check}`, ...evidenceLines(c)])]] : []),
   ];
   return { question: cut(`${head}; ${parts.join(", ")}`, MAX.question), detail: `${FOLLOW_UP_HEAD}\n${sections.map((s) => s.join("\n")).join("\n\n")}` };
@@ -183,9 +198,10 @@ export function doneNote(checks: VerifiedCheck[]): string {
   return `(verified: the verifier ran ${checks.length === 1 ? "the check" : `all ${checks.length} checks`} and ${checks.length === 1 ? "it" : "they"} passed)`;
 }
 
-/** One line per check for an event: `built the web image (docker build -t web .)`. */
+/** One line per check for an event: `built the web image (docker build -t web .)`; a check left for the owner with what was missing. */
 export function checksLine(checks: VerifiedCheck[], max = 220): string {
-  return cut(checks.map((c) => `${cut(c.check, 80)}${c.command ? ` (${cut(c.command, 60)})` : c.why ? ` (${cut(c.why, 60)})` : ""}`).join("; "), max);
+  const note = (c: VerifiedCheck) => (c.status === "yours" ? c.missing || c.why : c.command || c.why);
+  return cut(checks.map((c) => `${cut(c.check, 80)}${note(c) ? ` (${cut(note(c)!, c.status === "yours" ? 80 : 60)})` : ""}`).join("; "), max);
 }
 
 /**
@@ -221,8 +237,8 @@ export function standingText(base: string, commit: string | null, pr: number | n
 
 /** What the session may reach on this machine, for `{{stack}}`. */
 export function verifierStack(ports: string | null, platform: NodeJS.Platform): string {
-  if (!ports) return "Your shell cannot bind a port or reach localhost: this project has not opened its local stack to sessions on this machine. A check that needs the running app, a local database or a browser on it is `yours`, with that as the reason.";
-  const open = `This project's local stack is open to you: your shell may start the app on the ports in SHOGUN_PORTS (${ports}; PORT holds the first) and reach it and the project's own local services on this machine. Docker itself is closed to you: never start, stop or reset a container, and a check that needs one that is not already up is \`yours\`. Stop every server you started before your last message.`;
+  if (!ports) return "Your shell cannot bind a port or reach localhost: this project has not opened its local stack to sessions on this machine. A check that needs the running app, a local database or a browser on it is `yours`; in `missing`, say which of them it needs and that this project's local stack is closed to sessions on this machine (the switch is `agent.localStack`).";
+  const open = `This project's local stack is open to you: your shell may start the app on the ports in SHOGUN_PORTS (${ports}; PORT holds the first) and reach it and the project's own local services on this machine. Docker itself is closed to you: never start, stop or reset a container, and a check that needs one that is not already up is \`yours\`, with the container it needs named in \`missing\`. Stop every server you started before your last message.`;
   return platform === "linux" ? `${open} On this machine each shell command has its own network: start the app and check it in one command.` : open;
 }
 

@@ -272,8 +272,37 @@ describe("a card a merge leaves", () => {
     expect(open).toMatchObject({ status: "open", verify: { state: "yours" } });
     expect(open.question).toBe("#7 Add a health endpoint: pull request #41 is merged; 1 check is left for you, 1 verified");
     expect(open.detail).toBe(["Follow-up for you:", "Left for you:", `- ${CHECKS[0]} (needs Docker, which is closed to the session)`, "", "Verified at 9c1d2e3:", `- ${CHECKS[1]}`, "  ran: pnpm db:migrate", "  > 42 migrations applied"].join("\n"));
-    expect(events("verify.yours")).toHaveLength(1);
+    expect(events("verify.yours").map((e) => e.summary)).toEqual([`pull request #41: 1 of 2 checks left for the owner, the verifier did the rest; missing: ${CHECKS[0]} (needs Docker, which is closed to the session)`]);
     expect(db.suggestionCards("acme/widgets")).toEqual([]);
+  });
+
+  it("says per check what was missing and what it could read when it can finish none of them", async () => {
+    verify = async () =>
+      json([
+        { n: 1, status: "yours", why: "needs Docker", missing: "Docker, to build the image: containers are closed to this session" },
+        { n: 2, status: "yours", why: "needs the migrator against a database", missing: "a local database: the local stack is closed to sessions here", saw: "the migration file is in the merge and the checks passed on it", command: "gh pr view 41 --repo acme/widgets --json statusCheckRollup", lines: ["db / migrate  SUCCESS"] },
+      ]);
+    const { card } = await merged();
+    await runs.monitor();
+    await settled(card.id);
+    const open = db.getCard(card.id)!;
+    expect(open).toMatchObject({ status: "open", verify: { state: "yours" } });
+    expect(open.question).toBe("#7 Add a health endpoint: pull request #41 is merged; 2 checks are left for you");
+    expect(open.detail).toBe(
+      [
+        "Follow-up for you:",
+        "Left for you:",
+        `- ${CHECKS[0]} (needs Docker)`,
+        "  missing: Docker, to build the image: containers are closed to this session",
+        `- ${CHECKS[1]} (needs the migrator against a database)`,
+        "  missing: a local database: the local stack is closed to sessions here",
+        "  what it could check: the migration file is in the merge and the checks passed on it",
+        "  ran: gh pr view 41 --repo acme/widgets --json statusCheckRollup",
+        "  > db / migrate  SUCCESS",
+      ].join("\n"),
+    );
+    expect(open.verify!.checks![1]).toMatchObject({ status: "yours", missing: "a local database: the local stack is closed to sessions here", command: "gh pr view 41 --repo acme/widgets --json statusCheckRollup" });
+    expect(events("verify.yours").map((e) => e.summary)).toEqual([`pull request #41: the verifier finished none of the 2 checks (it made part of 1); missing: ${CHECKS[0]} (Docker, to build the image: containers are closed to this session); ${CHECKS[1]} (a local database: the local stack is closed to sessions here)`]);
   });
 
   it("never loses the card when the verifier itself fails: it goes to the owner as written", async () => {
