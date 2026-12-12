@@ -246,7 +246,7 @@ describe("a card a merge leaves", () => {
     // Triage read it after the verifier and kept its words; the CTO's gate left it to the owner.
     expect(triaged).toBe(1);
     expect(ctoAsked).toBe(0);
-    expect(open.cto).toMatchObject({ verdict: "skipped", why: "a check left after a merge is the owner's to make" });
+    expect(open.cto).toMatchObject({ verdict: "skipped", why: "its pull request is merged, and a check the merge left failed when the verifier ran it: what happens next is the owner's" });
     expect(open.question).toBe("#7 Add a health endpoint: pull request #41 is merged; 1 check failed when the verifier ran it, 1 verified");
     expect(open.detail!.split("\n").slice(0, 5)).toEqual(["Follow-up for you:", "Failed when the verifier ran it:", `- ${CHECKS[1]}`, "  saw: the migrator stops on migration 0042", "  ran: pnpm db:migrate"]);
     expect(open.detail).toContain(`Verified at 9c1d2e3:\n- ${CHECKS[0]}`);
@@ -471,6 +471,8 @@ describe("with the verifier off", () => {
     expect(db.getCard(card.id)).toMatchObject({ status: "open", verify: null, triage: "failed" });
     expect(asked).toHaveLength(0);
     expect(events("verify.queued")).toEqual([]);
+    // The CTO's gate says of it what is true: the pull request is merged, never that it waits for the merge.
+    expect(events("cto.skipped").map((e) => e.summary)).toEqual([`report: card ${card.id} not read: its pull request is merged, and the checks the merge left are the owner's to make`]);
   });
 
   it("a card already in the line goes to the owner as written once the role is turned off", async () => {

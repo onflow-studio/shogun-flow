@@ -5814,6 +5814,8 @@ export class RunManager {
       live,
       stuck: card.kind === "stuck" && !card.run_id ? stuck : null,
       reviewed: card.kind === "report" && (card.before?.question ?? card.question).includes(REVIEWED),
+      // A report's reason is said of its pull request as it stands: merged by any run on it, open, or never opened.
+      ...(card.kind === "report" && run ? { pr: run.pr == null ? ("none" as const) : run.merged_at != null || this.d.db.prRuns(this.d.project, run.pr).some((r) => r.merged_at != null) ? ("merged" as const) : ("open" as const) } : {}),
       ask: this.d.db.triageRules(this.d.project).filter((r) => r.status === "ask" && r.kind === card.kind).map((r) => r.pattern),
     };
   }

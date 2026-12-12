@@ -496,7 +496,7 @@ describe("a hand-over", () => {
     expect(db.getCard(card.id)).toMatchObject({ status: "open", cto: { verdict: "skipped", crosses: "merge" } });
     // The skip is said once, with the gate's reason, and never again on a later start.
     await new RunManager(deps).monitor();
-    expect(events("cto.skipped").map((e) => [e.actor, e.summary])).toEqual([["cto", `report: card ${card.id} not read: the pull request only waits for the merge, which is the owner's`]]);
+    expect(events("cto.skipped").map((e) => [e.actor, e.summary])).toEqual([["cto", `report: card ${card.id} not read: the pull request passed its review and only waits for the merge, which is the owner's`]]);
   });
 
   it("decided from the card alone reaches the owner: the CTO could not look at the work", async () => {

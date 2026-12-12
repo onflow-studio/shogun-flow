@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { checkCto, CROSSES, CtoLine, type CtoContext, ctoCardText, type CtoVerdict, CTO_KINDS, decidable, decisionCrosses, decisionsText, decisionsView, escalationText, evidence, hardLine, READ_ONCE, isDecision, overruleText, parseCtoVerdict } from "../src/core/cto.ts";
+import { checkCto, CROSSES, CtoLine, type CtoContext, ctoCardText, type CtoVerdict, CTO_KINDS, decidable, decisionCrosses, decisionsText, decisionsView, escalationText, evidence, hardLine, READ_ONCE, isDecision, overruleText, parseCtoVerdict, SKIPS } from "../src/core/cto.ts";
 import { BY_HAND, GRANT, grantChoices } from "../src/core/grants.ts";
 import { REPORT_CHOICES } from "../src/core/report-answer.ts";
 import { resultUsage } from "../src/core/triage.ts";
@@ -92,10 +92,29 @@ describe("what the CTO may read at all", () => {
 
   it("is never a hand-over that only waits for the merge, nor a report with nothing to send back", () => {
     const report = card("report", "#7 Add a health endpoint: pull request #41 is ready, reviewed, nothing must change", REPORT_CHOICES);
-    expect(decidable(report, of(report, { reviewed: true, live: false }))).toMatchObject({ crosses: "merge" });
+    expect(decidable(report, of(report, { reviewed: true, live: false, pr: "open" }))).toEqual({ crosses: "merge", why: "the pull request passed its review and only waits for the merge, which is the owner's" });
+    expect(decidable(card("report", "#7 Add a health endpoint: pull request #41 is ready"), ctx({ live: false, pr: "open" }))).toEqual({ crosses: "merge", why: "the card offers no way to send the pull request back to a builder: only the merge is left, which is the owner's" });
     expect(decidable(card("report", "#7: done without a pull request"), ctx({ live: false }))).toMatchObject({ crosses: "merge" });
     const changes = card("report", "#7 Add a health endpoint: pull request #41 is ready, the reviewer asks for changes; review rounds used up", REPORT_CHOICES);
     expect(decidable(changes, of(changes, { live: false }))).toBeNull();
+  });
+
+  it("says what is true of a report's pull request: merged already, never opened, or waiting for the merge", () => {
+    // A run that opened no pull request has none waiting for a merge.
+    expect(decidable(card("report", "#7: done without a pull request"), ctx({ live: false, pr: "none" }))).toEqual({ crosses: "unsure", why: "its run ended without a pull request: nothing can be sent back or merged, and what is left is the owner's" });
+    // A pull request already merged waits for no merge, reviewed or not, with the hand-over's choices or none.
+    const report = card("report", "#7 Add a health endpoint: pull request #41 is ready, reviewed, nothing must change", REPORT_CHOICES);
+    const merged = { crosses: "unsure", why: "its pull request is merged already: nothing waits for a decision, and what the card says is left is the owner's" };
+    expect(decidable(report, of(report, { reviewed: true, live: false, pr: "merged" }))).toEqual(merged);
+    expect(decidable(card("report", "#7 Add a health endpoint: pull request #41 is merged"), ctx({ live: false, pr: "merged" }))).toEqual(merged);
+    // The card a merge left says so, by what the verifier made of it.
+    const left = { kind: "report" as const, question: "#7 Add a health endpoint: pull request #41 is merged; a check is left for you", detail: "Follow-up for you:\n- look at the page", choices: [] };
+    const why = (verify?: "waiting" | "yours" | "failed" | "error") => decidable({ ...left, ...(verify ? { verify: { state: verify, by: "verifier" as const, at: 1 } } : {}) }, ctx({ live: false, pr: "merged" }))!.why;
+    expect(why()).toBe("its pull request is merged, and the checks the merge left are the owner's to make");
+    expect(why("yours")).toBe("its pull request is merged, and the verifier ran what it could of the checks the merge left: the rest are the owner's to make");
+    expect(why("failed")).toBe("its pull request is merged, and a check the merge left failed when the verifier ran it: what happens next is the owner's");
+    expect(why("error")).toBe("its pull request is merged, and the verifier could not run the checks the merge left: they are the owner's to make");
+    for (const reason of Object.values(SKIPS)) expect(reason.includes("merged") && /waits for the merge/.test(reason), reason).toBe(false);
   });
 
   it("is never a pattern the owner wants asked every time", () => {
@@ -383,7 +402,7 @@ describe("what it looked at", () => {
   });
 
   it("a card it was only kept from before is not one it read", () => {
-    const skipped = { verdict: "skipped" as const, by: "cto" as const, at: 1, line: "", why: "the pull request only waits for the merge, which is the owner's", checked: [] };
+    const skipped = { verdict: "skipped" as const, by: "cto" as const, at: 1, line: "", why: "the pull request passed its review and only waits for the merge, which is the owner's", checked: [] };
     expect(decidable({ ...card, cto: skipped }, ctx)).toBeNull();
     expect(decidable({ ...card, cto: { ...skipped, verdict: "escalated" } }, ctx)).toEqual({ why: READ_ONCE, crosses: "unsure" });
   });

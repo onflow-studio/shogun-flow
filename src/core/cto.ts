@@ -69,6 +69,8 @@ export interface CtoContext {
   stuck?: "blockers" | "base" | null;
   /** For a report: the pull request passed its review and only waits for the merge. */
   reviewed?: boolean;
+  /** For a report: where its run's pull request stands, so a reason never names a merge that is made already or a pull request that never was: `merged`, `open`, or `none` when the run ended without one. Left out, it is not known. */
+  pr?: "merged" | "open" | "none";
   /** The patterns the owner wants asked every time (`triage_rules.status = 'ask'`) for the card's kind. */
   ask: string[];
 }
@@ -85,7 +87,7 @@ const asked = (pattern: string | null | undefined, ask: string[]) => (pattern ? 
  * stuck card that is not the project's own question on unqueued blockers or on the red base; a card
  * read once already; one offering a secret (`do it for me`, a choice with `secretNames`) or a host
  * to allow; the card a merge left for the owner, whatever the verifier made of it; a report whose
- * pull request only waits for the merge; a pattern the owner wants asked
+ * pull request is merged already, never was, or only waits for the merge (each said as it is: `SKIPS`); a pattern the owner wants asked
  * every time; a question that names a secret, production, money or deleting data.
  */
 export function decidable(card: Gated, ctx: CtoContext): { why: string; crosses: Crosses } | null {
@@ -100,14 +102,41 @@ export function decidable(card: Gated, ctx: CtoContext): { why: string; crosses:
   if (/^\W*NEEDS SECRET:/m.test(`${card.detail ?? ""}\n${card.before?.detail ?? ""}`)) return no("a secret is the owner's to give", "secret");
   if (choices.some((c) => hostOfChoice(c.label))) return no("allowing a host is the owner's alone", "permissions");
   // What a merge left for the owner, as written or as the verifier (`verifier.ts`) rewrote it: a check to make, never a decision of the CTO's.
-  if (card.verify || leftForOwner({ kind: card.kind, detail: card.detail ?? null, choices: card.choices, before: card.before ?? null })) return no("a check left after a merge is the owner's to make", "unsure");
-  if (card.kind === "report" && (ctx.reviewed || !ctx.choices.some((c) => parseReportAnswer(c.label).includes("back")))) return no("the pull request only waits for the merge, which is the owner's", "merge");
+  if (card.verify || leftForOwner({ kind: card.kind, detail: card.detail ?? null, choices: card.choices, before: card.before ?? null })) return no(leftWhy(card.verify?.state), "unsure");
+  if (card.kind === "report") {
+    // What is true of the pull request first: one already merged waits for no merge, and a run that opened none has none to merge.
+    if (ctx.pr === "merged") return no(SKIPS.merged, "unsure");
+    if (ctx.pr === "none") return no(SKIPS.noPr, "unsure");
+    if (ctx.reviewed) return no(SKIPS.reviewed, "merge");
+    if (!ctx.choices.some((c) => parseReportAnswer(c.label).includes("back"))) return no(SKIPS.noWayBack, "merge");
+  }
   const every = asked(card.pattern, ctx.ask);
   if (every) return no(`the owner wants to be asked every time when ${every}`, "unsure");
   // The question as the agent wrote it and as triage rewrote it; never the detail, which quotes whole messages.
   const hard = hardLine(`${card.question}\n${card.before?.question ?? ""}`);
   if (hard) return no(`the question touches ${CROSSES_WORDS[hard]}`, hard);
   return null;
+}
+
+/**
+ * Why a report is not the CTO's, each said of what is true of its pull request: the checks a merge left
+ * (by what the verifier made of them), a pull request already merged, a run that opened none, a hand-over
+ * that passed its review, and a hand-over whose card offers no way back to a builder.
+ */
+export const SKIPS = {
+  left: "its pull request is merged, and the checks the merge left are the owner's to make",
+  leftYours: "its pull request is merged, and the verifier ran what it could of the checks the merge left: the rest are the owner's to make",
+  leftFailed: "its pull request is merged, and a check the merge left failed when the verifier ran it: what happens next is the owner's",
+  leftError: "its pull request is merged, and the verifier could not run the checks the merge left: they are the owner's to make",
+  merged: "its pull request is merged already: nothing waits for a decision, and what the card says is left is the owner's",
+  noPr: "its run ended without a pull request: nothing can be sent back or merged, and what is left is the owner's",
+  reviewed: "the pull request passed its review and only waits for the merge, which is the owner's",
+  noWayBack: "the card offers no way to send the pull request back to a builder: only the merge is left, which is the owner's",
+} as const;
+
+/** The reason for the card a merge left, by what the verifier made of it. */
+function leftWhy(state: NonNullable<Card["verify"]>["state"] | undefined): string {
+  return state === "yours" ? SKIPS.leftYours : state === "failed" ? SKIPS.leftFailed : state === "error" ? SKIPS.leftError : SKIPS.left;
 }
 
 const CROSSES_WORDS: Record<Crosses, string> = {

@@ -172,10 +172,10 @@ describe("the card after the verifier", () => {
 describe("the CTO", () => {
   it("never reads the card a merge left, as written or as the verifier rewrote it", () => {
     const ctx = { choices: [], live: false, ask: [] };
-    const never = { why: "a check left after a merge is the owner's to make", crosses: "unsure" };
+    const never = { why: "its pull request is merged, and the checks the merge left are the owner's to make", crosses: "unsure" };
     expect(decidable({ kind: "report", question: QUESTION, detail: DETAIL, choices: [] }, ctx)).toEqual(never);
     const card = verifiedCard(QUESTION, verified([done(1), failed(2), yours(3)]));
-    expect(decidable({ kind: "report", ...card, choices: [], verify: verifyRecord("failed", 1) }, ctx)).toEqual(never);
+    expect(decidable({ kind: "report", ...card, choices: [], verify: verifyRecord("failed", 1) }, ctx)).toEqual({ why: "its pull request is merged, and a check the merge left failed when the verifier ran it: what happens next is the owner's", crosses: "unsure" });
     // Triage rewrote its line: what the verifier wrote is kept in `before`, and it is still the owner's.
     expect(decidable({ kind: "report", question: "The migrator fails.", detail: card.detail, choices: [], before: { ...card, choices: [] } }, ctx)).toEqual(never);
   });
