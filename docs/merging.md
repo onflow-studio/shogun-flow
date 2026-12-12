@@ -19,6 +19,18 @@ Off by default, and setup does not ask. It is honoured only on a machine where i
 
 A pull request already handed to you is taken back when all of this holds on its current head: the last review passed it (`REVIEW OK`, and none is being read again), its checks are green, the code host says it merges cleanly, and nothing above keeps it for you. The daemon then merges it on its next look at the pull request (every few minutes) and closes its cards as on any merge; its event says that auto-merge took it back. This is how a pull request comes back to the line after a hold label is lifted, `merge.allowSetup` is widened, auto-merge is turned on, or a ci-fixer's push is read and passed. With auto-merge on, a ci-fixer's push over a passed review is read by the reviewers again, since the review has to cover the head that merges. Three things stay with you until a review passes it: a pull request handed over with changes still asked (the review rounds ran out) or never reviewed (a ci-fixer's push on it is not read; ask for a new review with "read it again" on its card), the base branch's own fix (no reviewer reads it, so merging it is your click), and a revert. To keep one for yourself, put `shogun:hold` on it: that is the pin, and the Merge page says `it carries the hold label`. The Merge page says what is still missing for each one (`auto-merge merges it once its checks pass`, `auto-merge leaves it to you: …`).
 
+### A release whose check failed
+
+Where deploys are followed through a workflow (`codeHost.deployWorkflow`), auto-merge does not pile merges on a broken production. When the latest release went live and a job after the deploy job then failed (a smoke check), the failed deploy's card opens, and while it is open:
+
+- reviewed pull requests keep their place in the merge line and wait. Activity says why once per pull request (`merge.wait`: `the last deploy went live and smoke failed after it: auto-merge waits until a deploy passes or the owner answers its card`), and the Merge page says the same on each line;
+- a pull request already handed to you is not taken back, and a merge train that is green waits with its riders aboard (`train.held`);
+- your own merge click still merges: the hold is on what the daemon does by itself.
+
+It ends with the card: a later deploy passes (the card closes on its own), or you answer or dismiss it (rerun the failed jobs, or give the base to a ci-fixer). If the same check fails again after that, a new card opens and merges wait again. A deploy whose deploy job itself failed left production as it was, so it asks its question and holds nothing.
+
+`merge.holdOnFailedDeploy` is on by default and acts only where `merge.auto` is on; set it to `false` in `shogun.config.json` to let merges go on over a failed check.
+
 The daemon merges, never an agent: the guard keeps refusing `gh pr merge` in every session. It opens no card in your inbox, since nothing is asked of you: the merge goes into the activity feed and onto the Done page, and the issue is updated. When something keeps it from merging (red checks, the hold label), or the merge fails, the pull request is handed to you as usual and its card says why.
 
 Pull requests built in parallel often trip over each other: the first to merge moves the base under the rest. Reviewed pull requests merge one at a time, each waiting in line on its reviewer's run, which keeps its issue's place:

@@ -2691,7 +2691,7 @@ describe("auto-merge", () => {
 
   it("is off by default: a reviewed, green pull request is handed over", async () => {
     merge = ConfigSchema.parse({}).merge;
-    expect(merge).toEqual({ auto: false, method: "squash", allowSetup: [], train: { on: false, max: 5, waitMinutes: 3, slow: [], reruns: 1 } });
+    expect(merge).toEqual({ auto: false, method: "squash", allowSetup: [], holdOnFailedDeploy: true, train: { on: false, max: 5, waitMinutes: 3, slow: [], reruns: 1 } });
     const run = await reviewed();
     expect(merges()).toEqual([]);
     expect(tracker.log).toEqual(["claim 7", "handOver 7 41"]);
@@ -6416,6 +6416,103 @@ describe("the deploys", () => {
       expect(kept.status).toBe("open");
       expect(kept.detail).toContain("smoke failed after each of these 2 deploys went live:\n- deploy 9000, carrying #41: https://github.com/acme/widgets/actions/runs/9000\n- deploy 9001, carrying #42: https://github.com/acme/widgets/actions/runs/9001");
       expect(db.events(100, "acme/widgets").find((e) => e.type === "card.closed")!.summary).toBe("2 cards asked about smoke failing after a deploy: one is kept, with all 2 deploys on it, and the other is closed");
+    });
+  });
+
+  describe("a release whose check failed after it went live", () => {
+    const HOLD = "the last deploy went live and smoke failed after it: auto-merge waits until a deploy passes or the owner answers its card";
+    const waits = (id: string) => db.runEvents(id).filter((e) => e.type === "merge.wait").map((e) => e.summary);
+    const merges = () => tracker.log.filter((l) => l.startsWith("merge "));
+    /** Issue 8's pull request #42, built and passed by the reviewer; returns the reviewer's run. */
+    const reviewed = async () => {
+      const builder = await runs.start(OTHER, "dispatcher");
+      await runs.onHook(builder.id, "Stop", { last_assistant_message: "READY PR 42" });
+      const reviewer = db.liveRuns().find((r) => r.role === "reviewer")!;
+      await runs.onHook(reviewer.id, "Stop", { last_assistant_message: "Read the diff.\n\nREVIEW OK" });
+      return db.getRun(reviewer.id)!;
+    };
+    beforeEach(() => {
+      review = true;
+      merge = { auto: true, method: "squash" };
+      tracker.deployJobs = async () => [
+        { name: "deploy", conclusion: "success" },
+        { name: "smoke", conclusion: "failure" },
+      ];
+    });
+
+    it("holds auto-merge with the pull request in its place in the line, and merges it once a later deploy passes", async () => {
+      await merged(30 * MIN);
+      deploys = [dep(Date.now() - 20 * MIN, { conclusion: "failure" })];
+      await runs.monitor();
+      const [card] = db.openCards();
+      expect(card!.detail).toBe(
+        ["https://github.com/acme/widgets/issues/7", "", "smoke failed after this deploy went live:", "- deploy 9000, carrying #41: https://github.com/acme/widgets/actions/runs/9000", "", "Auto-merge waits while this card is open: it goes on once a deploy passes or you answer."].join("\n"),
+      );
+      const reviewer = await reviewed();
+      expect(reviewer.status).toBe("checking");
+      expect(waits(reviewer.id)).toEqual([`pull request #42 waits to merge: ${HOLD}`]);
+      expect(runs.mergeLineView()).toMatchObject([{ pr: 42, place: 1, text: HOLD }]);
+      // Said once, however many passes it waits.
+      await runs.monitor();
+      await runs.monitor();
+      expect(waits(reviewer.id)).toHaveLength(1);
+      expect(merges()).toEqual([]);
+      expect(db.getRun(reviewer.id)!.status).toBe("checking");
+      // A later deploy passes: the card closes, and the line moves.
+      deploys = [...deploys, dep(Date.now() - 2 * MIN)];
+      await runs.monitor();
+      await runs.monitor();
+      expect(db.getCard(card!.id)).toMatchObject({ status: "dismissed", answer: "deploy 9001 passed" });
+      expect(db.events(100, "acme/widgets").find((e) => e.type === "card.closed")!.summary).toBe("deploy 9001 passed: the card on smoke failing after a deploy is closed, and auto-merge goes on");
+      expect(merges()).toEqual(["merge 42 squash 1f3a9c0"]);
+    });
+
+    it("goes on once the owner answers the card", async () => {
+      await merged(30 * MIN);
+      deploys = [dep(Date.now() - 20 * MIN, { conclusion: "failure" })];
+      await runs.monitor();
+      const reviewer = await reviewed();
+      expect(runs.deployHold()).toBe(HOLD);
+      expect(merges()).toEqual([]);
+      await runs.answer(db.openCards()[0]!.id, { option: 0 });
+      expect(runs.deployHold()).toBeNull();
+      await runs.monitor();
+      expect(merges()).toEqual(["merge 42 squash 1f3a9c0"]);
+      expect(db.getRun(reviewer.id)!.status).toBe("done");
+    });
+
+    it("keeps holding while the card is snoozed, and leaves a handed-over pull request with the owner", async () => {
+      await merged(30 * MIN);
+      deploys = [dep(Date.now() - 20 * MIN, { conclusion: "failure" })];
+      await runs.monitor();
+      db.snoozeCard(db.openCards()[0]!.id, Date.now() + 60 * MIN);
+      expect(db.openCards()).toEqual([]);
+      await reviewed();
+      await runs.monitor();
+      expect(merges()).toEqual([]);
+      expect(runs.deployHold()).toBe(HOLD);
+    });
+
+    it("does not hold with the switch off, when auto-merge is off, or on a deploy that failed outright", async () => {
+      await merged(30 * MIN);
+      deploys = [dep(Date.now() - 20 * MIN, { conclusion: "failure" })];
+      await runs.monitor();
+      expect(db.openCards()).toHaveLength(1);
+      merge = { ...merge, holdOnFailedDeploy: false } as typeof merge;
+      expect(runs.deployHold()).toBeNull();
+      await reviewed();
+      expect(merges()).toEqual(["merge 42 squash 1f3a9c0"]);
+      merge = { auto: false, method: "squash" };
+      expect(runs.deployHold()).toBeNull();
+      // A deploy whose deploy job failed left production as it was: its card asks, and nothing is held.
+      merge = { auto: true, method: "squash" };
+      await runs.answer(db.openCards().find((c) => c.kind === "stuck")!.id, { option: 0 });
+      tracker.deployJobs = async () => [{ name: "deploy", conclusion: "failure" }];
+      for (const r of db.mergedRuns(0, "acme/widgets").filter((r) => r.pr === 42)) db.updateRun(r.id, { merged_at: Date.now() - 10 * MIN });
+      deploys = [deploys[0]!, dep(Date.now() - 5 * MIN, { conclusion: "failure" })];
+      await runs.monitor();
+      expect(db.openCards().filter((c) => c.kind === "stuck").map((c) => c.question)).toEqual(["#8 Add a version endpoint\nthe deploy of #42 failed: retry it, or open a ci-fixer on main?"]);
+      expect(runs.deployHold()).toBeNull();
     });
   });
 

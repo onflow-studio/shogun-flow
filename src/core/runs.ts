@@ -12,7 +12,7 @@ import { isQuiet } from "../log.ts";
 import { type AuditInput, auditState } from "../audit.ts";
 import { STATE_WORDS } from "../whatsnext.ts";
 import { BASE_FIX, baseCardText, baseIssue, baseVerdict, failsOnBase, latestFailed, RERUN_HELD, saidClears, type SaidHold, short } from "./base.ts";
-import { DEPLOY_ITSELF, DEPLOY_WINDOW_MS, deployChanges, type DeployWord, type Episode, episodeDetail, failedAfterDeploy, failedCheck, legacyEpisode, passedLast, readEpisode, shippedView, spanWords, withDeploy } from "./deploys.ts";
+import { DEPLOY_ITSELF, DEPLOY_WINDOW_MS, deployChanges, type DeployWord, type Episode, episodeDetail, failedAfterDeploy, failedCheck, holdWords, legacyEpisode, passedLast, readEpisode, shippedView, spanWords, withDeploy } from "./deploys.ts";
 import { span, WAKE_GRACE_MS } from "./clock.ts";
 import { type Db, TOUCH_TYPES } from "./db.ts";
 import { type About, blockersCardText, blockersIn, groupBlockers, type Own, type Pairs, pairsOf, queueable, refsText, samePairs, seenBefore, withoutBlockers, withoutIssue } from "./blockers.ts";
@@ -77,9 +77,10 @@ export interface RunDeps {
   /**
    * `off`: the roles the project turned off, by name: they never run.
    * `merge.auto`: whether a pull request the reviewer passed is merged instead of handed over.
+   * `merge.holdOnFailedDeploy`: whether auto-merge waits while the last release went live and a check after it failed (`deployHold`); on unless false.
    * `localStack`: whether the project's local stack is open to its runs on this machine (`localStackHere`); left out, it is not.
    */
-  settings(): { permissions: Permissions; model: string | null; off: string[]; merge: { auto: boolean; method: MergeMethod; allowSetup?: string[]; train?: Partial<TrainConfig> }; review?: { rounds: number }; hosts?: string[]; mcpServers?: Record<string, McpServer>; lanes?: Lane[]; tiers?: TierTable | null; agent?: string; localStack?: boolean };
+  settings(): { permissions: Permissions; model: string | null; off: string[]; merge: { auto: boolean; method: MergeMethod; allowSetup?: string[]; holdOnFailedDeploy?: boolean; train?: Partial<TrainConfig> }; review?: { rounds: number }; hosts?: string[]; mcpServers?: Record<string, McpServer>; lanes?: Lane[]; tiers?: TierTable | null; agent?: string; localStack?: boolean };
   /** The daemon's port, which no run's range of ports may hold (`portRange`); none without it. */
   daemonPort?(): number;
   /**
@@ -668,6 +669,7 @@ export class RunManager {
       codeHost: this.d.codeHost,
       yard: this.d.yard,
       config: () => ({ train: this.d.settings().merge.train, auto: this.d.settings().merge.auto, live: this.d.live?.() ?? true }),
+      held: () => this.deployHold(),
       branchOf: (run) => db.getRun(run)?.branch ?? null,
       baseFailed: async () => ((await this.baseState()) ? this.baseFailing() : this.d.codeHost.baseChecks ? null : []),
       baseRed: async () => {
@@ -3077,6 +3079,9 @@ export class RunManager {
       reread: () => REREAD,
     };
     for (const x of [...line, ...out]) x.text = words[x.state](x);
+    // While auto-merge waits on a failed release, the ones that would merge say so, each in its place.
+    const hold = this.deployHold();
+    if (hold) for (const x of line) if (x.state === "waiting" || x.state === "next") x.text = hold;
     // With the train on, one that only waits says which train it is on, and with whom.
     if (this.train.on()) for (const x of line) if (x.state === "waiting" || x.state === "next") x.text = this.train.why(x.pr);
     return [...line, ...[...new Map(out.map((x) => [x.pr, x])).values()]];
@@ -3190,6 +3195,9 @@ export class RunManager {
       this.event(run, "shogun", "merge.held", `pull request #${pr} is left to the owner: ${kept}`);
       return this.finishReady(run, pr, state.url, `${REVIEWED}; not merged on its own: ${kept}`);
     }
+    // The last release went live and its check failed: nothing more is merged on top of it. It keeps its place in the line.
+    const hold = this.deployHold();
+    if (hold && !(train && this.train.state().car?.riders.some((r) => r.pr === pr))) return this.queue(run, hold);
     // With the train on it is not merged alone: it rides the next train, which is checked against the base as it is then.
     if (train) {
       this.aboard.set(pr, { pr, head: state.head, run: run.id, title: run.title });
@@ -4358,6 +4366,7 @@ export class RunManager {
     const { merge } = this.d.settings();
     // Only what auto-merge would say of them needs the submodules; unread, none is named.
     const submodules = merge.auto && groups.size ? ((await this.submodulePaths()) ?? []) : [];
+    const hold = this.deployHold();
     return Promise.all(
       [...groups.values()].map(async (group) => {
         const run = group.at(-1)!;
@@ -4383,6 +4392,8 @@ export class RunManager {
                     ? `auto-merge leaves it to you: ${kept}`
                     : !pr
                       ? "auto-merge waits: the code host did not answer"
+                      : hold
+                        ? `auto-merge waits: ${hold}`
                       : this.d.db.liveRuns(this.d.project).some((r) => r.pr === run.pr || r.issue === run.issue)
                         ? "auto-merge merges it once the run on it is done"
                         : pr.checks === "pending"
@@ -4679,6 +4690,8 @@ export class RunManager {
     // One merge at a time per project, as the merge line does: never while a pull request is landing or
     // waits in the line (it merges first, on checks that ran against the base before this one joins it).
     if (this.landing !== null || this.mergeLine().length > 0) return false;
+    // Nor on top of a release whose check failed after it went live (`deployHold`): it stays handed over meanwhile.
+    if (this.deployHold()) return false;
     const review = this.verdict(pr);
     if (review.verdict !== "ok" || review.reread || state.checks !== "green" || state.mergeable === false) return false;
     // Taken before the first await, so the merge line's `land` queues behind this merge while it is made.
@@ -6668,12 +6681,12 @@ export class RunManager {
         }
       }
     }
-    // The latest deploy passed: whatever failed before it is over, so its card closes.
+    // The latest deploy passed: whatever failed before it is over, so its card closes and auto-merge goes on.
     const passed = passedLast(runs);
     if (passed) {
       for (const { card, episode } of this.deployCards()) {
         db.closeCard(card.id, "dismissed", `deploy ${passed.id} passed`);
-        db.addEvent(project, null, "shogun", "card.closed", `deploy ${passed.id} passed: the card on ${episode.check === DEPLOY_ITSELF ? "the failed deploy" : `${episode.check} failing after a deploy`} is closed`);
+        db.addEvent(project, null, "shogun", "card.closed", `deploy ${passed.id} passed: the card on ${episode.check === DEPLOY_ITSELF ? "the failed deploy" : `${episode.check} failing after a deploy`} is closed${this.holdsMerges(episode) ? ", and auto-merge goes on" : ""}`);
         this.d.changed();
       }
     }
@@ -6695,13 +6708,29 @@ export class RunManager {
     });
   }
 
+  /** Whether auto-merge waits on an episode: the release went live and a check after it failed, with `merge.auto` on and `merge.holdOnFailedDeploy` not turned off. */
+  private holdsMerges(e: Episode): boolean {
+    const { merge } = this.d.settings();
+    return e.smoke && merge.auto && merge.holdOnFailedDeploy !== false;
+  }
+
+  /**
+   * Why auto-merge waits now, or null: while a card is open on a release that went live and whose check then
+   * failed, nothing more is merged on top of it. It ends with the card: a later deploy passes (`followDeploys`
+   * closes it) or the owner answers or dismisses it. The owner's own merge click is never held.
+   */
+  deployHold(): string | null {
+    const held = this.deployCards().find((c) => this.holdsMerges(c.episode));
+    return held ? holdWords(held.episode.check) : null;
+  }
+
   /** Writes a deploy card's episode: the settings, the detail listing every deploy with what it carried, and the choices naming the latest run, which a retry runs again. */
   private writeEpisode(card: Card, e: Episode): void {
     const { db, project } = this.d;
     const latest = e.deploys.at(-1)!;
     db.setSetting(`${project}:deploy.episode:${card.id}`, JSON.stringify(e));
     db.setSetting(`${project}:deploy.card:${card.id}`, String(latest.run));
-    db.updateCardDetail(card.id, episodeDetail((card.detail ?? "").split("\n")[0] ?? "", e, false));
+    db.updateCardDetail(card.id, episodeDetail((card.detail ?? "").split("\n")[0] ?? "", e, this.holdsMerges(e)));
     db.setCardChoices(card.id, this.deployChoices(latest.run, e.smoke));
   }
 
@@ -6798,7 +6827,7 @@ export class RunManager {
       ? `${issueRef(merged.issue)} ${merged.title}\nthe release of #${merged.pr} is live; ${after.join(", ")} failed after it: rerun the failed jobs, or open a ci-fixer on ${this.d.baseBranch}?`
       : `${issueRef(merged.issue)} ${merged.title}\nthe deploy of #${merged.pr} failed: ${retry ? "retry it, or open" : "open"} a ci-fixer on ${this.d.baseBranch}?`;
     const episode: Episode = { check, smoke: !!after, deploys: [deploy] };
-    const card = db.openCard({ project, run_id: null, issue: merged.issue, kind: "stuck", question: question.slice(0, 600), detail: episodeDetail(merged.url, episode, false), choices });
+    const card = db.openCard({ project, run_id: null, issue: merged.issue, kind: "stuck", question: question.slice(0, 600), detail: episodeDetail(merged.url, episode, this.holdsMerges(episode)), choices });
     db.setSetting(`${project}:deploy.card:${card.id}`, String(runId));
     db.setSetting(`${project}:deploy.episode:${card.id}`, JSON.stringify(episode));
     db.addEvent(project, merged.id, "shogun", "card", `stuck: ${question.replace("\n", ": ")}`.slice(0, 300));
