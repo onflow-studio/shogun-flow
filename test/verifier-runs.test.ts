@@ -395,6 +395,74 @@ describe("the line", () => {
   });
 });
 
+describe("a card left before the verifier could run", () => {
+  /** A card a merge left while the role was off: it reached the owner as written. */
+  const left = async () => {
+    off = ["verifier"];
+    const { card } = await merged();
+    await settled(card.id);
+    expect(db.getCard(card.id)).toMatchObject({ status: "open", verify: null });
+    off = [];
+    return card;
+  };
+
+  it("is picked up on the first pass after a start: out of the inbox, its checks run, and it closes itself", async () => {
+    const card = await left();
+    runs = new RunManager(deps);
+    await runs.monitor();
+    expect(events("verify.queued").map((e) => e.summary)).toEqual([`card ${card.id}: left for the owner before the verifier could run the 2 checks; it runs them now, and the card is out of the inbox until it has`]);
+    await settled(card.id);
+    expect(db.getCard(card.id)).toMatchObject({ status: "answered", verify: { state: "done" } });
+    expect(asked).toHaveLength(1);
+  });
+
+  it("is picked up once: a card the verifier handed back stays the owner's across the next start", async () => {
+    const card = await left();
+    verify = async () => json([yours(1), yours(2)]);
+    runs = new RunManager(deps);
+    await runs.monitor();
+    await settled(card.id);
+    expect(db.getCard(card.id)).toMatchObject({ status: "open", verify: { state: "yours" } });
+    runs = new RunManager(deps);
+    await runs.monitor();
+    await runs.monitor();
+    expect(db.getCard(card.id)).toMatchObject({ status: "open", verify: { state: "yours" } });
+    expect(events("verify.queued")).toHaveLength(1);
+    expect(asked).toHaveLength(1);
+  });
+
+  it("is picked up without a restart once the role is turned on, and never in a dry run", async () => {
+    off = ["verifier"];
+    const { card } = await merged();
+    await settled(card.id);
+    await runs.monitor();
+    expect(db.getCard(card.id)).toMatchObject({ status: "open", verify: null });
+    off = [];
+    live = false;
+    await runs.monitor();
+    expect(db.getCard(card.id)).toMatchObject({ status: "open", verify: null });
+    live = true;
+    await runs.monitor();
+    await settled(card.id);
+    expect(db.getCard(card.id)).toMatchObject({ status: "answered", verify: { state: "done" } });
+  });
+
+  it("leaves alone a card that lists no check, one the owner answered and one of another kind", async () => {
+    const card = await left();
+    db.closeCard(card.id, "answered", "done by hand");
+    const builder = db.getRun(card.run_id!)!;
+    const plain = db.openCard({ project: "acme/widgets", run_id: builder.id, kind: "report", question: "pull request #41 is ready", detail: "no follow-up here" });
+    const blocked = db.openCard({ project: "acme/widgets", run_id: builder.id, kind: "blocked", question: "blocked", detail: card.detail });
+    runs = new RunManager({ ...deps, roles: () => [BUILDER, REVIEWER, VERIFIER] });
+    await runs.monitor();
+    expect(events("verify.queued")).toEqual([]);
+    expect(db.getCard(card.id)).toMatchObject({ status: "answered", answer: "done by hand", verify: null });
+    expect(db.getCard(plain.id)!.verify).toBeNull();
+    expect(db.getCard(blocked.id)!.verify).toBeNull();
+    expect(asked).toHaveLength(0);
+  });
+});
+
 describe("with the verifier off", () => {
   it("the card goes its way as before: triage, then the owner", async () => {
     off = ["verifier"];

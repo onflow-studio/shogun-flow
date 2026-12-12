@@ -5324,6 +5324,11 @@ export class RunManager {
     const first = !this.caughtUp;
     this.caughtUp = true;
     if (first) this.rereadPlans();
+    // After a start, and once the verifier can run (its role on, the project live): the follow-up cards left before it could, once each.
+    // Before the open cards are read again, so a card that is the verifier's is not triage's first.
+    const verifierOn = this.verifier.on() && (this.d.live?.() ?? true);
+    if (verifierOn && !this.verifierWasOn) this.verifier.catchUp();
+    this.verifierWasOn = verifierOn;
     if (first) await this.reconcileCards().catch((e) => this.d.db.addEvent(this.d.project, null, "shogun", "reconcile.failed", `the open cards were not read again: ${(e as Error).message}`));
     // After a start, and once the CTO is turned on: the project's own open questions it never read.
     const ctoOn = !!this.ctoRole();
@@ -5689,6 +5694,8 @@ export class RunManager {
     return (this.verifying ??= this.makeVerifier());
   }
   private verifying?: Verifier;
+  /** Whether the verifier could run on the last pass: once it can, after a start or its role turned on, the follow-up cards left before are its (`Verifier.catchUp`). */
+  private verifierWasOn = false;
 
   private makeVerifier(): Verifier {
     return new Verifier({

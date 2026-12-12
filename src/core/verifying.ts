@@ -27,6 +27,8 @@ export interface VerifierDeps {
   project: string;
   db: {
     pendingCards(project: string): Card[];
+    openCards(runId?: string, project?: string): Card[];
+    pendForVerify(id: number): boolean;
     getCard(id: number): Card | null | undefined;
     getRun(id: string): Run | null | undefined;
     setVerify(id: number, record: VerifyRecord, text?: { question: string; detail: string }): boolean;
@@ -66,6 +68,11 @@ export class Verifier {
     return this.d.now?.() ?? Date.now();
   }
 
+  /** Whether the role on follow-ups is on and can run a session here. */
+  on(): boolean {
+    return !!this.d.role();
+  }
+
   /** Whether a card a merge is about to leave is the verifier's first: the role is on and the card lists a check. */
   takes(detail: string | null | undefined): boolean {
     return !!this.d.role() && checksIn(detail).length > 0;
@@ -75,6 +82,27 @@ export class Verifier {
   queue(card: Card, run: Run): void {
     this.d.db.setVerify(card.id, verifyRecord("waiting", this.now()));
     this.d.event(run, "verify.queued", `card ${card.id}: the verifier runs ${the(checksIn(card.detail).length)} a merge left before the card reaches the owner`);
+  }
+
+  /**
+   * The cards a merge left that reached the owner before the verifier could run their checks (opened by an
+   * older build, while the role was off, or before a restart) and that they have not answered: each goes
+   * back to pending and joins the line, once, with a `verify.queued` event saying so. A card the verifier
+   * held before, whatever came of it, carries its record and is never taken again. Returns how many joined.
+   */
+  catchUp(): number {
+    if (!this.d.role()) return 0;
+    let joined = 0;
+    for (const card of this.d.db.openCards(undefined, this.d.project)) {
+      if (card.kind !== "report" || !card.run_id || card.verify || !checksIn(card.detail).length) continue;
+      const run = this.d.db.getRun(card.run_id);
+      if (!run || !this.d.db.pendForVerify(card.id)) continue;
+      this.d.db.setVerify(card.id, verifyRecord("waiting", this.now()));
+      this.d.event(run, "verify.queued", `card ${card.id}: left for the owner before the verifier could run ${the(checksIn(card.detail).length)}; it runs them now, and the card is out of the inbox until it has`);
+      joined++;
+    }
+    if (joined) this.d.changed();
+    return joined;
   }
 
   /** Whether the verifier holds this pending card: nobody else reads it. */

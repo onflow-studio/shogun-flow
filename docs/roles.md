@@ -140,6 +140,8 @@ When a builder cannot make a check from its own session (build an image, run a m
 | only yours left | reaches you shortened to those checks, each with why, the verified ones listed below as done | `verify.yours` |
 | the verifier itself failed | reaches you exactly as the builder wrote it: no checkout, no verdict in time, a verdict that does not fit the card, a restart while its checks ran, the role turned off | `verify.error` |
 
+A card that reached you before the verifier could run its checks (a merge made while the role was off or before this version, a card open across a restart) is not lost to it: on the first pass after a start, and once the role is turned on, each such open card that still lists checks and that the verifier never held goes back to pending and joins the line, with a `verify.queued` event saying it was left before. It happens once per card: one the verifier handed back to you is yours, whatever starts again.
+
 A card that goes on to you goes the way any card does: triage reads it and may rewrite its line (the verifier's text stays under "show the agent's note"), and it is still the card a merge left, so any answer closes it.
 
 **Limits.** A session gets 25 minutes and 80 turns. It is not a run: it takes no place under the project's cap, so a builder never waits for it. It starts when a place is free and the machine is not held; after 20 minutes without one it starts anyway, over the cap, so it is not starved either. It never starts while the project is not live. A card that waited two hours for the verifier goes to you as written. Its tokens are counted on the card's run.
