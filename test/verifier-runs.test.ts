@@ -399,15 +399,86 @@ describe("the line", () => {
     expect(db.getCard(second.id)).toMatchObject({ status: "answered", verify: { state: "done" } });
   });
 
-  it("hands a card a restart left running to the owner as written", async () => {
+  it("gives a card whose session a restart cut short one more try, and says so", async () => {
     const { card } = await merged();
-    db.setVerify(card.id, { state: "running", by: "verifier", at: Date.now() });
-    // A new daemon: nothing runs, and its first pass reads the open cards again.
+    db.setVerify(card.id, { state: "running", by: "verifier", at: Date.now(), tries: 1 });
+    // A new daemon: nothing runs, and its first pass finds the card left running.
     runs = new RunManager(deps);
     await runs.monitor();
     await settled(card.id);
-    expect(db.getCard(card.id)).toMatchObject({ status: "open", verify: { state: "error", why: "the daemon restarted while its checks ran" } });
+    expect(events("verify.again").map((e) => e.summary)).toEqual([`card ${card.id}: the daemon restarted while its checks ran (attempt 1 of 2): the verifier runs the 2 checks once more, the last time`]);
+    expect(events("verify.start").map((e) => e.summary)).toEqual([`card ${card.id}: the verifier runs the 2 checks a merge left (attempt 2 of 2)`]);
+    expect(events("verify.error")).toEqual([]);
+    expect(asked).toHaveLength(1);
+    expect(db.getCard(card.id)).toMatchObject({ status: "answered", verify: { state: "done" } });
+  });
+
+  it("hands it to the owner as written when a restart cuts the second session short too: two attempts in all", async () => {
+    const { card } = await merged();
+    db.setVerify(card.id, { state: "running", by: "verifier", at: Date.now(), tries: 2 });
+    runs = new RunManager(deps);
+    await runs.monitor();
+    await settled(card.id);
+    expect(db.getCard(card.id)).toMatchObject({ status: "open", verify: { state: "error", why: "the daemon restarted while its checks ran again, after 2 attempts", tries: 2 } });
+    expect(events("verify.error").map((e) => e.summary)).toEqual([`card ${card.id}: the daemon restarted while its checks ran again, after 2 attempts: the card goes to the owner as written`]);
+    expect(events("verify.again")).toEqual([]);
+    // No start after that takes it back.
+    runs = new RunManager(deps);
+    await runs.monitor();
+    expect(db.getCard(card.id)).toMatchObject({ status: "open", verify: { state: "error" } });
     expect(asked).toHaveLength(0);
+  });
+
+  it("takes back, once after a start, a card an older build gave up on a restart", async () => {
+    const { card } = await merged();
+    // As an older build left it: given up on the restart, open in the inbox, its sessions not counted.
+    db.setVerify(card.id, { state: "error", by: "verifier", at: Date.now(), why: "the daemon restarted while its checks ran" });
+    db.openPending(card.id);
+    place = false;
+    runs = new RunManager(deps);
+    await runs.monitor();
+    expect(db.getCard(card.id)).toMatchObject({ status: "pending", verify: { state: "waiting", tries: 1 } });
+    expect(db.openCards()).toEqual([]);
+    expect(events("verify.queued").map((e) => e.summary)[0]).toBe(`card ${card.id}: the daemon restarted while its checks ran (attempt 1 of 2): the verifier runs the 2 checks once more, the last time, and the card is out of the inbox until it has`);
+    // Cut short again: it is the owner's for good.
+    db.setVerify(card.id, { state: "running", by: "verifier", at: Date.now(), tries: 2 });
+    runs = new RunManager(deps);
+    await runs.monitor();
+    await settled(card.id);
+    expect(db.getCard(card.id)).toMatchObject({ status: "open", verify: { state: "error", tries: 2 } });
+    runs = new RunManager(deps);
+    await runs.monitor();
+    expect(db.getCard(card.id)!.status).toBe("open");
+    expect(asked).toHaveLength(0);
+  });
+
+  it("leaves with the owner a card the verifier itself handed back, whatever restarts follow", async () => {
+    // The rest is the owner's.
+    verify = async () => json([done(1), yours(2)]);
+    const { card } = await merged();
+    await runs.monitor();
+    await settled(card.id);
+    expect(db.getCard(card.id)).toMatchObject({ status: "open", verify: { state: "yours", tries: 1 } });
+    runs = new RunManager(deps);
+    await runs.monitor();
+    await runs.monitor();
+    expect(asked).toHaveLength(1);
+    expect(db.getCard(card.id)).toMatchObject({ status: "open", verify: { state: "yours" } });
+    expect(events("verify.again")).toEqual([]);
+  });
+
+  it("leaves with the owner a card the verifier failed on for a reason of its own: only a restart earns the second try", async () => {
+    verify = async () => ({ text: "I could not tell." });
+    const { card } = await merged();
+    await runs.monitor();
+    await settled(card.id);
+    expect(db.getCard(card.id)).toMatchObject({ status: "open", verify: { state: "error", why: "no verdict on the session's last line", tries: 1 } });
+    runs = new RunManager(deps);
+    await runs.monitor();
+    await runs.monitor();
+    expect(asked).toHaveLength(1);
+    expect(db.getCard(card.id)).toMatchObject({ status: "open", verify: { state: "error" } });
+    expect(events("verify.queued")).toHaveLength(1);
   });
 
   it("leaves a waiting card to the line across a restart: nobody else reads it", async () => {

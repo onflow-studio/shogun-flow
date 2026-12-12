@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A follow-up card whose verifier session a daemon restart cut short gets one more session after the start, two in all, instead of going to the owner unverified.
 - The board's first read is fast again on a machine with thousands of runs: `GET /api/overview` went from most of a second of the daemon's time to well under a tenth (indexes on the runs, cards and events; fewer reads per project; role files read only when they change). The board reads once per burst of changes, rests as long as the last read took, and no longer says the daemon is not answering for one slow answer.
 
 ## 0.1.2 (2026-12-02)

@@ -264,6 +264,26 @@ export function verifyRecord(state: VerifyRecord["state"], at: number, extra: Pa
   return { state, by: "verifier", at, ...extra };
 }
 
+/** The sessions the verifier starts on one card at most: the first, and one more when a daemon restart cut the first short. */
+export const VERIFY_TRIES = 2;
+/** Why a card whose session a restart cut short was given up: the one failure that is not the card's, so it is tried again. */
+export const RESTARTED = "the daemon restarted while its checks ran";
+
+/** The sessions started on a card so far; a record from before they were counted that ran or failed had one. */
+export function triesOf(record: VerifyRecord | null | undefined): number {
+  if (!record) return 0;
+  return record.tries ?? (record.state === "waiting" ? 0 : 1);
+}
+
+/**
+ * Whether a card that went to the owner as written is the verifier's once more (pure): only one a daemon
+ * restart cut short (`RESTARTED`), and only while it had fewer than `VERIFY_TRIES` sessions. A card the
+ * verifier itself handed back (a check failed, the rest is the owner's, any other failure) stays the owner's.
+ */
+export function triesAgain(record: VerifyRecord | null | undefined): boolean {
+  return record?.state === "error" && record.why === RESTARTED && triesOf(record) < VERIFY_TRIES;
+}
+
 /** Whether the verifier still holds a pending card: nobody else reads it meanwhile, and it reaches nobody. */
 export function heldByVerifier(card: { status: string; verify?: VerifyRecord | null }): boolean {
   return card.status === "pending" && (card.verify?.state === "waiting" || card.verify?.state === "running");

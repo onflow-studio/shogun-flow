@@ -867,9 +867,12 @@ export class Db {
     return this.db.prepare("UPDATE cards SET status = 'pending' WHERE id = ? AND status = 'open' AND cto IS NULL").run(id).changes > 0;
   }
 
-  /** An open card the verifier never held goes back to pending for it. False when it is not open or carries a record of the verifier's. */
-  pendForVerify(id: number): boolean {
-    return this.db.prepare("UPDATE cards SET status = 'pending' WHERE id = ? AND status = 'open' AND verify IS NULL").run(id).changes > 0;
+  /**
+   * An open card the verifier never held goes back to pending for it. False when it is not open or carries a record
+   * of the verifier's; with `again`, the record is no bar: a card whose session a daemon restart cut short.
+   */
+  pendForVerify(id: number, again = false): boolean {
+    return this.db.prepare("UPDATE cards SET status = 'pending' WHERE id = ? AND status = 'open' AND (verify IS NULL OR ?)").run(id, again ? 1 : 0).changes > 0;
   }
 
   /** A pending card nobody reads any more opens as it is, for the owner. */
