@@ -41,7 +41,7 @@ import { dueSlot, heldBy, issuesText, onClock, onlyIssues } from "./schedule.ts"
 import { type Tier, type TierPick, type TierTable, bedrockLaunchModel, claudeLaunchModel, claudeModelMatches, offersModel, tierLaunch, tierOf, unknownModelLine } from "./tiers.ts";
 import { bedrockSpend, readBedrockThrottle } from "./bedrock.ts";
 import { KEEP_METRICS_MS } from "./metrics.ts";
-import { autoAccepts, BODY_MAX, fileRefusal, type IssueProposal, lapsed, movedOn, sameIssue, SUGGESTION_LAPSE_MS, parseBriefing, parseGoal, parseProposals, PROPOSAL_CHOICES, proposalCardText, proposalKeyOf, proposalPattern, withRank } from "./proposals.ts";
+import { autoAccepts, BODY_MAX, fileRefusal, type IssueProposal, lapsed, movedOn, sameIssue, sameProposal, SUGGESTION_LAPSE_MS, suggestionsText, parseBriefing, parseGoal, parseProposals, PROPOSAL_CHOICES, proposalCardText, proposalKeyOf, proposalPattern, withRank } from "./proposals.ts";
 import { HUMAN_TASK, isHumanTask, taskChoices, taskLeftKey, taskSync, taskText } from "./tasks.ts";
 import { type Checkout, COMMENTS_SHOWN, headMoved, type ReviewRead, workText } from "./work-facts.ts";
 import { checksText as verifyChecksText, standingText, VERIFY_TIMEOUT_MS, VERIFY_TURNS, verifierPorts, verifierStack } from "./verifier.ts";
@@ -1247,7 +1247,7 @@ export class RunManager {
     const ports = wantsStack ? portRange(db.liveRuns().flatMap((r) => (r.ports ? [r.ports] : [])), this.d.daemonPort?.() ?? 0) : null;
     if (wantsStack && !ports) this.noPorts.add(id);
     const promptFile = join(runDir, "prompt.txt");
-    const vars: Record<Exclude<PlaceholderName, (typeof CARD_PLACEHOLDERS)[number]>, string | number> = { ask: this.agentOf(kind).ask, number: issue.id, issue: issueRef(issue.id), title: issue.title, body: issue.body || "(no description)", url: issue.url, repo: project, branch, base: this.d.baseBranch, pr: after?.pr ?? "", lane, lanes: lanesText(this.lanes()), stack: stackText(this.stack(ports), "session"), event: after?.vars?.event ?? "", issues: after?.vars?.issues ?? "", goal: this.goal() || "(no goal yet)", ...planWords(this.d.tracker.kind, issue.id, comments) };
+    const vars: Record<Exclude<PlaceholderName, (typeof CARD_PLACEHOLDERS)[number]>, string | number> = { ask: this.agentOf(kind).ask, number: issue.id, issue: issueRef(issue.id), title: issue.title, body: issue.body || "(no description)", url: issue.url, repo: project, branch, base: this.d.baseBranch, pr: after?.pr ?? "", lane, lanes: lanesText(this.lanes()), stack: stackText(this.stack(ports), "session"), event: after?.vars?.event ?? "", issues: after?.vars?.issues ?? "", goal: this.goal() || "(no goal yet)", suggestions: suggestionsText(this.proposals().map((x) => x.proposal)), ...planWords(this.d.tracker.kind, issue.id, comments) };
     const notes = [...(deps.length ? [depsLine(deps)] : []), ...(after?.note ? [after.note] : [])];
     const withNote = (prompt: string) => (notes.length ? `${prompt.trimEnd()}\n\n${notes.join("\n\n")}\n` : prompt);
     writePrivate(promptFile, withNote(fillPrompt(promptFor(role, kind), vars)));
@@ -3421,8 +3421,8 @@ export class RunManager {
   /**
    * The `PROPOSE …` lines a message ends with, from a role's report (`run`) or the product manager's
    * chat (no run): each is a `suggestion` card the owner accepts or rejects on What's next, kept as
-   * HR's proposals are; an older open proposal on the same issue (or a new issue of the same title)
-   * is replaced. A new issue on a tracker that cannot file one is left out, with a `proposal.failed`
+   * HR's proposals are; while a proposal on the same issue (or a new issue of the same title) is open,
+   * a new one writes that card again in place (`proposal.updated`), and the same one again adds nothing. A new issue on a tracker that cannot file one is left out, with a `proposal.failed`
    * event. Nothing moves here. Returns the proposals made.
    */
   async propose(message: string, run: Run | null, by = "product-manager"): Promise<IssueProposal[]> {
@@ -3462,12 +3462,28 @@ export class RunManager {
         else this.d.db.addEvent(this.d.project, null, by, "proposal.skipped", summary);
         continue;
       }
-      // One open suggestion per issue: a card on it is replaced, one whose kept proposal was lost too (`sameIssue`).
-      for (const open of this.d.db.suggestionCards(this.d.project)) {
+      // One open suggestion per issue, and one card for it as long as it is open: the oldest card on the issue is
+      // kept (one whose kept proposal was lost too, `sameIssue`), and any other an older build left is closed.
+      const [open, ...others] = this.d.db.suggestionCards(this.d.project).filter((c) => {
+        const kept = this.proposalOf(c);
+        return sameIssue({ issue: c.issue, key: kept ? proposalKeyOf(kept) : null }, p);
+      });
+      for (const other of others) {
+        this.d.db.closeCard(other.id, "dismissed", "replaced");
+        this.d.db.deleteSetting(this.proposalKey(other.id));
+      }
+      if (open) {
         const kept = this.proposalOf(open);
-        if (!sameIssue({ issue: open.issue, key: kept ? proposalKeyOf(kept) : null }, p)) continue;
-        this.d.db.closeCard(open.id, "dismissed", "replaced");
-        this.d.db.deleteSetting(this.proposalKey(open.id));
+        // Proposed again as it stands: nothing is added, and the card keeps its age.
+        if (kept && sameProposal(kept, p)) continue;
+        // A new proposal on it: the card is written again in place, and its clocks start again.
+        this.d.db.rewriteSuggestion(open.id, question, detail);
+        this.d.db.setSetting(this.proposalKey(open.id), JSON.stringify(p));
+        const summary = `${run?.role ?? by} now proposes to ${p.what}${kept ? `, where it proposed to ${kept.what}` : ""}: ${p.why}`.slice(0, 300);
+        if (run) this.event(run, "shogun", "proposal.updated", summary);
+        else this.d.db.addEvent(this.d.project, null, by, "proposal.updated", summary);
+        proposals.push(p);
+        continue;
       }
       const card = this.d.db.openCard({ project: this.d.project, run_id: run?.id ?? null, issue: p.issue || null, kind: "suggestion", question, detail, choices: PROPOSAL_CHOICES, recommended: 0, replace: false });
       this.d.db.setSetting(this.proposalKey(card.id), JSON.stringify(p));
@@ -6052,6 +6068,7 @@ export class RunManager {
       event: "",
       issues: "",
       goal: this.goal() || "(no goal yet)",
+      suggestions: "",
       ...planWords(this.d.tracker.kind, ""),
       number: "",
       issue: "(the project)",
@@ -6289,6 +6306,7 @@ export class RunManager {
       event: "",
       issues: "",
       goal: this.goal() || "(no goal yet)",
+      suggestions: "",
       ...planWords(this.d.tracker.kind, run.issue),
       number: run.issue,
       issue: issueRef(run.issue),

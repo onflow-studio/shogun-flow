@@ -11,7 +11,7 @@ import { type DispatchPlan, placeHeld, thenWords, type Waiting, waitNowKind } fr
 import type { HrView } from "./core/hr.ts";
 import { issueRef, SCHEDULED } from "./core/outcome.ts";
 import type { ParkView } from "./core/park.ts";
-import { AUTO_ACCEPT_MS, fileRefusal, HARMLESS, type IssueProposal, type Move, moveLine, moveWords } from "./core/proposals.ts";
+import { AUTO_ACCEPT_MS, fileRefusal, HARMLESS, type IssueProposal, type Move, moveLine, moveWords, suggestionsText } from "./core/proposals.ts";
 import type { Card, Issue, Run } from "./core/types.ts";
 import type { PipelineItem, PipelineView } from "./pipeline.ts";
 
@@ -266,6 +266,6 @@ export function pmBrief(o: { goal: string; issues: Issue[]; audit: AuditIssue[];
   });
   const more = o.issues.length - shown.length;
   const issues = lines.length ? `${lines.join("\n")}${more > 0 ? `\n\n${more} more open issues are not shown.` : ""}` : "(no open issues)";
-  const suggestions = o.proposals.length ? o.proposals.map((p) => `- ${p.what}: ${p.why}`).join("\n") : "(none open)";
+  const suggestions = suggestionsText(o.proposals);
   return { goal: o.goal || "(no goal yet)", issues, suggestions, filing: o.canFile ? FILING_WORDS.can : FILING_WORDS.cannot };
 }

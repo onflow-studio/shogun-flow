@@ -887,6 +887,11 @@ export class Db {
     this.db.prepare("UPDATE cards SET question = ?, detail = ? WHERE id = ? AND status = 'open'").run(question, detail, id);
   }
 
+  /** An open suggestion written again in place when its proposal changed: new words and a new time, so its wait before it is accepted on its own, and before it lapses, starts again. */
+  rewriteSuggestion(id: number, question: string, detail: string | null, at = Date.now()): void {
+    this.db.prepare("UPDATE cards SET question = ?, detail = ?, ts = ? WHERE id = ? AND kind = 'suggestion' AND status = 'open'").run(question, detail, at, id);
+  }
+
   /** An open card's choices, written again (a secret card once the owner's session is open). */
   setCardChoices(id: number, choices: Choice[]): void {
     this.db.prepare("UPDATE cards SET choices = ? WHERE id = ? AND status = 'open'").run(JSON.stringify(choices), id);

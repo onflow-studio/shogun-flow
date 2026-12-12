@@ -5693,11 +5693,15 @@ describe("roles on a trigger", () => {
     const lapses = () => db.activity(["acme/widgets"], { kind: "cards", limit: 20 }).events.filter((e) => e.type === "proposal.lapsed").map((e) => e.summary);
     await runs.propose("PROPOSE later #12: not now", null);
     const [first] = db.suggestionCards("acme/widgets");
-    // Its kept proposal lost, the card is still the issue's one suggestion: a new one replaces it.
+    // Its kept proposal lost, the card is still the issue's one suggestion: a new one is written onto it.
     db.deleteSetting(`acme/widgets:hr.proposal:${first!.id}`);
     await runs.propose("PROPOSE wont-do #12: a duplicate of #9 in effect\nPROPOSE duplicate #34 of #9: the same ask\nPROPOSE next #8: it is small", null);
-    expect(db.getCard(first!.id)).toMatchObject({ status: "dismissed", answer: "replaced" });
-    expect(db.suggestionCards("acme/widgets").map((c) => c.issue)).toEqual(["12", "34", "8"]);
+    expect(db.getCard(first!.id)).toMatchObject({ status: "open", question: "#12\nThe product manager proposes to mark #12 as won't do." });
+    expect(db.suggestionCards("acme/widgets").map((c) => [c.id, c.issue])).toEqual([
+      [first!.id, "12"],
+      [first!.id + 1, "34"],
+      [first!.id + 2, "8"],
+    ]);
     // Nothing moved on: every one stays, and the tracker not answering lapses none.
     tracker.open = async () => [ISSUE, OTHER, { ...OTHER, id: "12" }, { ...OTHER, id: "34" }];
     await runs.autoAcceptProposals(Date.now(), () => tracker.open());
@@ -5782,6 +5786,51 @@ describe("roles on a trigger", () => {
     const open = db.suggestionCards("acme/widgets");
     expect(open).toHaveLength(1);
     expect(runs.proposalOf(open[0]!)).toMatchObject({ move: "wont-do", issue: "90" });
+  });
+
+  it("adds nothing for a suggestion made again as it stands, and writes a changed one onto the open card", async () => {
+    const events = (type: string) =>
+      db
+        .events(200, "acme/widgets")
+        .filter((e) => e.type === type)
+        .map((e) => e.summary)
+        .reverse();
+    const made = await runs.propose("PROPOSE done #12: the export is on the base\nPROPOSE duplicate #34 of #9: the same crash", null);
+    expect(made).toHaveLength(2);
+    const cards = db.suggestionCards("acme/widgets");
+    for (const c of cards) db.rewriteSuggestion(c.id, c.question, c.detail, Date.now() - 3_600_000);
+    const before = db.suggestionCards("acme/widgets");
+    // Six hours later it says the same in other words: no card, no event, and each card keeps its age.
+    expect(await runs.propose("PROPOSE done #12: I saw the export button and its endpoint on main\nPROPOSE duplicate #34 of #9: reported twice", null)).toEqual([]);
+    expect(db.suggestionCards("acme/widgets")).toEqual(before);
+    expect(events("proposal")).toHaveLength(2);
+    expect(events("proposal.updated")).toEqual([]);
+    expect(db.getCard(cards[1]!.id + 1)).toBeNull();
+    // A different move on #12: the same card, written again, its clock started again; #34 untouched.
+    const changed = await runs.propose("PROPOSE later #12: the export moved to next quarter since", null);
+    expect(changed.map((c) => c.what)).toEqual(["move #12 to later"]);
+    const after = db.suggestionCards("acme/widgets");
+    expect(after.map((c) => c.id)).toEqual(cards.map((c) => c.id));
+    expect(after[0]!.question).toBe("#12\nThe product manager proposes to move #12 to later.");
+    expect(after[0]!.detail).toBe("the export moved to next quarter since");
+    expect(after[0]!.ts).toBeGreaterThan(before[0]!.ts);
+    expect(after[1]).toEqual(before[1]);
+    expect(events("proposal.updated")).toEqual(["product-manager now proposes to move #12 to later, where it proposed to close #12 as done: the export moved to next quarter since"]);
+    expect(runs.proposals().map((x) => x.proposal.what)).toEqual(["move #12 to later", "close #34 as a duplicate of #9"]);
+    expect(db.getCard(cards[1]!.id + 1)).toBeNull();
+  });
+
+  it("tells a role on a clock its own open suggestions, so it keeps to them", async () => {
+    await runs.propose("PROPOSE duplicate #34 of #9: the same crash", null);
+    extraRoles = [parseRole("product-manager.md", "---\nname: product-manager\non: every 6h\n---\nOpen:\n{{suggestions}}", "repository")];
+    await runs.monitor();
+    const [pm] = db.liveRuns();
+    expect(prompt(pm!.id)).toBe("Open:\n- close #34 as a duplicate of #9: the same crash");
+    await says(pm!.id, "Nothing new.");
+    for (const c of db.suggestionCards("acme/widgets")) runs.rejectProposal(c.id);
+    db.updateRun(pm!.id, { started_at: Date.now() - 7 * 3_600_000 });
+    await runs.monitor();
+    expect(prompt(db.liveRuns()[0]!.id)).toBe("Open:\n(none open)");
   });
 
   it("a scheduled product manager's report keeps its briefing and its suggested goal per project, with events, beside its proposals", async () => {

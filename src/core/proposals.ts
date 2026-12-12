@@ -289,6 +289,19 @@ export function sameIssue(open: { issue: string | null; key: string | null }, p:
   return p.move !== "file" && !!open.issue && open.issue.toLowerCase() === p.issue.toLowerCase();
 }
 
+/** Whether a proposal says what an open one already says: the same move on the same issue (`what` names both, a duplicate's original and a split's pieces too), and for a new issue the same body. The reason's wording is not a change. */
+export function sameProposal(open: Pick<IssueProposal, "what" | "body">, p: Pick<IssueProposal, "what" | "body">): boolean {
+  return open.what === p.what && (open.body ?? "") === (p.body ?? "");
+}
+
+/**
+ * The open suggestions as a role or the chat is told them, one a line (`- queue #10 to build: why`), so it
+ * does not make them again and keeps to what it chose (the original of a set of duplicates); `(none open)` without any.
+ */
+export function suggestionsText(proposals: Array<Pick<IssueProposal, "what" | "why">>): string {
+  return proposals.length ? proposals.map((p) => `- ${p.what}: ${p.why}`).join("\n") : "(none open)";
+}
+
 /** Whether a move is accepted on its own after the wait: harmless, old enough, and not on a pattern the owner wants asked every time. */
 export function autoAccepts(p: Pick<IssueProposal, "move">, card: Pick<Card, "ts">, askedEveryTime: (pattern: string) => boolean, now: number): boolean {
   if (!HARMLESS.includes(p.move)) return false;

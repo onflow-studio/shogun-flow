@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { AUTO_ACCEPT_MS, autoAccepts, lapsed, movedOn, sameIssue, SUGGESTION_LAPSE_MS, BODY_MAX, BRIEFING_MAX, fileRefusal, GOAL_MAX, moveLine, moveWords, parseBriefing, parseGoal, parseProposals, proposalCardText, proposalsByIssue, TITLE_MAX, withoutProposals, withRank } from "../src/core/proposals.ts";
+import { AUTO_ACCEPT_MS, autoAccepts, lapsed, movedOn, sameIssue, sameProposal, suggestionsText, SUGGESTION_LAPSE_MS, BODY_MAX, BRIEFING_MAX, fileRefusal, GOAL_MAX, moveLine, moveWords, parseBriefing, parseGoal, parseProposals, proposalCardText, proposalsByIssue, TITLE_MAX, withoutProposals, withRank } from "../src/core/proposals.ts";
 
 describe("the product manager's proposals", () => {
   it("reads the PROPOSE lines of a report, in every form, one per issue", () => {
@@ -239,5 +239,20 @@ describe("the product manager's proposals", () => {
     // A goal block before the briefing parses too.
     expect(parseBriefing("GOAL\nShip it.\nEND GOAL\nBRIEFING: then this")).toBe("then this");
     expect(parseGoal("GOAL\nShip it.\nEND GOAL\nBRIEFING: then this")).toBe("Ship it.");
+  });
+
+  it("takes a proposal for the open one when it makes the same move, whatever its reason says, and lists the open ones for the role", () => {
+    const [done, dup] = parseProposals("PROPOSE done #12: the export is on the base\nPROPOSE duplicate #34 of #9: the same crash");
+    const [again, flipped] = parseProposals("PROPOSE done #12: I saw the endpoint on main\nPROPOSE duplicate #34 of #40: #40 is newer");
+    const [later] = parseProposals("PROPOSE later #12: next quarter");
+    expect(sameProposal(done!, again!)).toBe(true);
+    expect(sameProposal(dup!, flipped!)).toBe(false);
+    expect(sameProposal(done!, later!)).toBe(false);
+    const [file] = parseProposals("PROPOSE file: Export the cart\nOne row per item.\nEND PROPOSE");
+    const [edited] = parseProposals("PROPOSE file: Export the cart\nOne row per item, as CSV.\nEND PROPOSE");
+    expect(sameProposal(file!, file!)).toBe(true);
+    expect(sameProposal(file!, edited!)).toBe(false);
+    expect(suggestionsText([done!, dup!])).toBe("- close #12 as done: the export is on the base\n- close #34 as a duplicate of #9: the same crash");
+    expect(suggestionsText([])).toBe("(none open)");
   });
 });
