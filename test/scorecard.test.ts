@@ -150,6 +150,7 @@ describe("the scorecard", () => {
     expect(row(s, "places.peak").days.at(-1)).toBe(5);
     expect(row(s, "places.peak").label).toContain("of 4");
     expect(row(s, "places.cap").days.at(-1)).toBe(0.5);
+    expect(row(s, "places.cap").label).toBe("time at the machine's cap of 4");
     expect(row(s, "places.held").days.at(-1)).toBe(2);
     // Half an hour held and resumed, and ten minutes still held now.
     expect(row(s, "places.heldFor").days.at(-1)).toBe(40 * MIN);
@@ -169,6 +170,35 @@ describe("the scorecard", () => {
 });
 
 describe("the scorecard from the database", () => {
+  it("reports time at the cap per project, against the project's own cap", () => {
+    const s = scorecard(
+      input({
+        cap: 10,
+        caps: [{ project: P, cap: 6 }, { project: "acme/gadgets", cap: 2 }, { project: "acme/gizmos", cap: 20 }],
+        samples: [
+          // The machine is never at 10, while one project sits at its own 6 half the time and the other is over its 2 once.
+          { ts: NOW - 4 * MIN, agents: 7, projects: { [P]: 6, "acme/gadgets": 1 } },
+          { ts: NOW - 3 * MIN, agents: 8, projects: { [P]: 6, "acme/gadgets": 2 } },
+          { ts: NOW - 2 * MIN, agents: 5, projects: { [P]: 5, "acme/gadgets": 0 } },
+          { ts: NOW - MIN, agents: 3, projects: { [P]: 3, "acme/gadgets": 0 } },
+          // A sample from before each project's places were kept counts for the machine only.
+          { ts: NOW - 30 * MIN, agents: 10 },
+        ],
+      }),
+    );
+    expect(row(s, "places.cap").days.at(-1)).toBe(0.2);
+    expect(row(s, `places.cap.${P}`)).toMatchObject({ group: "places", unit: "share", label: `· ${P} at its own cap of 6` });
+    expect(row(s, `places.cap.${P}`).days.at(-1)).toBe(0.5);
+    expect(row(s, "places.cap.acme/gadgets").days.at(-1)).toBe(0.25);
+    expect(row(s, "places.cap.acme/gadgets").week).toBe(0.25);
+    // A project's cap is never more than the machine's, and a project no sample kept shows nothing.
+    expect(row(s, "places.cap.acme/gizmos").label).toBe("· acme/gizmos at its own cap of 10");
+    expect(row(s, "places.cap.acme/gizmos").days.at(-1)).toBeNull();
+    expect(row(s, `places.cap.${P}`).days[0]).toBeNull();
+    // Without the projects' caps there is the machine's row alone.
+    expect(scorecard(input()).rows.filter((r) => r.key.startsWith("places.cap"))).toHaveLength(1);
+  });
+
   it("is scoped to the projects asked for", () => {
     const db = new Db(":memory:");
     const now = Date.now();
@@ -178,9 +208,16 @@ describe("the scorecard from the database", () => {
       db.addEvent(project, null, "agent", "pr", "pull request #41", now - 1000);
       db.addEvent(project, null, "shogun", "pr.merged", "pull request #41 merged", now);
     }
-    db.sample({ ts: now - 1000, agents: 3, merges: 0, opened: 0, answered: 0, load: 0, memory: 1, headroom: {} });
-    const one = scorecardOf(db, { projects: [P], cap: 4, now });
-    const both = scorecardOf(db, { projects: [P, "acme/gadgets"], cap: 4, now });
+    db.sample({ ts: now - 2000, agents: 3, merges: 0, opened: 0, answered: 0, load: 0, memory: 1, headroom: {} });
+    db.sample({ ts: now - 1000, agents: 3, merges: 0, opened: 0, answered: 0, load: 0, memory: 1, headroom: {}, projects: { [P]: 2, "acme/gadgets": 1 } });
+    const caps = [{ project: P, cap: 2 }, { project: "acme/gadgets", cap: 3 }];
+    const one = scorecardOf(db, { projects: [P], cap: 4, caps, now });
+    const both = scorecardOf(db, { projects: [P, "acme/gadgets"], cap: 4, caps, now });
+    // Each project against its own cap, from the samples that kept its places; a project not asked for has no row.
+    expect(row(one, `places.cap.${P}`).days.at(-1)).toBe(1);
+    expect(one.rows.some((r) => r.key === "places.cap.acme/gadgets")).toBe(false);
+    expect(row(both, "places.cap.acme/gadgets").days.at(-1)).toBe(0);
+    expect(row(both, "places.cap").days.at(-1)).toBe(0);
     expect(row(one, "reached").week).toBe(1);
     expect(row(both, "reached").week).toBe(2);
     expect(row(one, "pr.merged").days.at(-1)).toBe(1);

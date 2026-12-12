@@ -1,7 +1,8 @@
 // The scorecard (pure): whether the work reaches the owner less and moves faster, per day and over a
 // week, for one project or the machine. It reads only what the database already keeps: the cards
 // (who settled each, how long it waited), the runs, the events that mark a pull request's life
-// (`pr`, `pr.merged`, the checks' waits) and the machine's samples. Nothing is measured for it.
+// (`pr`, `pr.merged`, the checks' waits) and the machine's samples (the machine's count against the
+// machine's cap, each project's places against its own). Nothing is measured for it.
 //
 // What is approximate is said where it is computed, and gathered in `APPROXIMATE` for the board.
 import { OWNER_WAITS, type CardKind } from "./types.ts";
@@ -36,7 +37,8 @@ export const APPROXIMATE = [
   "The wait for you starts when the card opened, so it includes the time triage and the CTO read it.",
   "A pull request is opened at the first time a run reported it, and merged when the daemon saw it merged.",
   "Waiting on checks is the time between the daemon starting to wait for a pull request's checks and its next step on it, read every monitor pass (about a minute).",
-  "Places used are the machine's, sampled every 30 seconds; time at the cap is the share of samples at or over it.",
+  "Places used are sampled every 30 seconds; time at a cap is the share of samples at or over it: the machine's count against the machine's cap, each project's places against its own cap (dispatch.maxAgents as it is set now, never more than the machine's).",
+  "A project's time at its cap is empty for the days sampled before each project's places were kept.",
 ];
 
 export type Settler = "owner" | "triage" | "cto" | "rule" | "daemon";
@@ -83,8 +85,10 @@ export interface ScoreInput {
   runs: ScoreRun[];
   /** The events of `SCORE_EVENTS`, from `SCORE_LOOKBACK_MS` before the window. */
   events: ScoreEvent[];
-  /** The machine's samples in the window. */
-  samples: Array<{ ts: number; agents: number }>;
+  /** Each project's own cap of agents (`dispatch.maxAgents`), for the projects the scorecard is over. */
+  caps?: Array<{ project: string; cap: number }>;
+  /** The machine's samples in the window; `projects`: the places each project held, where the sample kept them. */
+  samples: Array<{ ts: number; agents: number; projects?: Record<string, number> | null }>;
   /** The rules the owner confirmed for triage. */
   rules: Array<{ project: string; kind: string; pattern: string }>;
 }
@@ -231,13 +235,18 @@ interface Figures {
   peak: number | null;
   mean: number | null;
   atCap: number | null;
+  /** Per project: the share of the samples that kept its places where it was at or over its own cap; null with none. */
+  atOwnCap: Record<string, number | null>;
   held: { times: number; ms: number };
 }
+
+/** Each project's cap as dispatch applies it: its own, never more than the machine's. */
+const ownCaps = (input: ScoreInput) => (input.caps ?? []).map((c) => ({ project: c.project, cap: Math.min(c.cap, input.cap) }));
 
 /** Every figure over `[from, to)`. */
 function figures(input: ScoreInput, lives: PrLife[], ownerMerges: Set<string>, sorted: ScoreEvent[], from: number, to: number): Figures {
   const within = (t: number | null) => t !== null && t >= from && t < to;
-  const f: Figures = { reached: {}, without: { triage: 0, cto: 0, rule: 0, daemon: 0 }, ownerWaits: [], blocked: [], cto: { decided: 0, escalated: 0, failed: 0, skipped: 0, overruled: 0 }, opened: 0, merged: 0, toMerge: [], checks: 0, checksOf: 0, started: 0, failed: 0, stopped: 0, peak: null, mean: null, atCap: null, held: { times: 0, ms: 0 } };
+  const f: Figures = { reached: {}, without: { triage: 0, cto: 0, rule: 0, daemon: 0 }, ownerWaits: [], blocked: [], cto: { decided: 0, escalated: 0, failed: 0, skipped: 0, overruled: 0 }, opened: 0, merged: 0, toMerge: [], checks: 0, checksOf: 0, started: 0, failed: 0, stopped: 0, peak: null, mean: null, atCap: null, atOwnCap: {}, held: { times: 0, ms: 0 } };
   for (const c of input.cards) {
     if (!SCORE_KINDS.includes(c.kind as CardKind)) continue;
     // A card another of its kind replaced on the same run is that card: counted once, as the newer one.
@@ -285,6 +294,10 @@ function figures(input: ScoreInput, lives: PrLife[], ownerMerges: Set<string>, s
     f.peak = Math.max(...samples.map((s) => s.agents));
     f.mean = samples.reduce((t, s) => t + s.agents, 0) / samples.length;
     f.atCap = samples.filter((s) => s.agents >= input.cap).length / samples.length;
+  }
+  for (const { project, cap } of ownCaps(input)) {
+    const kept = samples.filter((s) => s.projects && project in s.projects);
+    f.atOwnCap[project] = kept.length ? kept.filter((s) => s.projects![project]! >= cap).length / kept.length : null;
   }
   f.held = heldSpans(sorted, from, to, input.now);
   return f;
@@ -336,7 +349,8 @@ export function scorecard(input: ScoreInput): Scorecard {
   row("runs.stopped", "runs", "stopped", "n", (f) => f.stopped);
 
   row("places.peak", "places", `most places used at once, of ${input.cap}`, "n", (f) => f.peak);
-  row("places.cap", "places", "time at the cap", "share", (f) => f.atCap);
+  row("places.cap", "places", `time at the machine's cap of ${input.cap}`, "share", (f) => f.atCap);
+  for (const { project, cap } of ownCaps(input)) row(`places.cap.${project}`, "places", `· ${project} at its own cap of ${cap}`, "share", (f) => f.atOwnCap[project] ?? null);
   row("places.held", "places", "times the machine's gate held new starts", "n", (f) => f.held.times, "less");
   row("places.heldFor", "places", "held by the gate for", "ms", (f) => (f.held.ms ? f.held.ms : f.held.times ? 0 : null), "less");
 

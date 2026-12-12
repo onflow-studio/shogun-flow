@@ -31,6 +31,8 @@ export interface Sample {
   memory: number;
   /** Each account's headroom, 0 to 1, by name; empty without a pool. */
   headroom: Record<string, number>;
+  /** The places each served project held under its own cap (`dispatch.maxAgents`), by project; null on a sample from before they were kept. */
+  projects?: Record<string, number> | null;
 }
 
 /** The window's hours, as the API takes it: one of `WINDOWS`, 24 for anything else. */
@@ -70,6 +72,7 @@ export function sampleOf(at: {
   answered: number;
   machine: { loadPerCore: number; cpuBusy?: number | null; freeMemory: number } | null;
   headroom: Record<string, number>;
+  projects?: Record<string, number>;
 }): Sample {
   const num = (n: number) => (Number.isFinite(n) ? n : 0);
   return {
@@ -82,6 +85,7 @@ export function sampleOf(at: {
     cpu: at.machine?.cpuBusy != null && Number.isFinite(at.machine.cpuBusy) ? at.machine.cpuBusy : null,
     memory: num(at.machine?.freeMemory ?? 0),
     headroom: Object.fromEntries(Object.entries(at.headroom).map(([k, v]) => [k, Math.min(1, Math.max(0, num(v)))])),
+    projects: at.projects ? Object.fromEntries(Object.entries(at.projects).map(([k, v]) => [k, Math.max(0, num(v))])) : null,
   };
 }
 

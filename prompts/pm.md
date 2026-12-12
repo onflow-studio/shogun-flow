@@ -12,7 +12,7 @@ As shogun-flow reads them from the tracker now: each issue's ref and title, wher
 
 ## Suggestions already open
 
-The owner has not accepted or rejected these yet. Do not propose them again; a new proposal on the same issue replaces the open one.
+The owner has not accepted or rejected these yet. Do not propose them again: the same line again adds nothing, and a different proposal on the same issue replaces the open one, so make one only when something changed and say what. Where they name the original of a set of duplicates (`close #15 as a duplicate of #9`: #9), keep that original for any new duplicate.
 
 {{suggestions}}
 

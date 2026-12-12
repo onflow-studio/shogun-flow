@@ -196,6 +196,13 @@ export const ConfigSchema = z.object({
        */
       allowSetup: z.array(z.string().trim().min(1).max(200)).max(50).default([]),
       /**
+       * Whether auto-merge waits while the project's last release went live and a check after it failed (a
+       * smoke job after the deploy job): pull requests keep their place in the merge line until a later deploy
+       * passes or the owner answers the failed deploy's card. Acts only where `merge.auto` is on and the
+       * deploys are followed (`codeHost.deployWorkflow`); on unless turned off.
+       */
+      holdOnFailedDeploy: z.boolean().default(true),
+      /**
        * The merge train (`src/core/train.ts`), off by default and only where auto-merge is on: reviewed
        * pull requests are merged together on a branch of the daemon's own (`shogun/train-<n>`), the
        * full checks run once on its pull request, and a green train merges them all in one merge.

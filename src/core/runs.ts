@@ -12,7 +12,7 @@ import { isQuiet } from "../log.ts";
 import { type AuditInput, auditState } from "../audit.ts";
 import { STATE_WORDS } from "../whatsnext.ts";
 import { BASE_FIX, baseCardText, baseIssue, baseVerdict, failsOnBase, latestFailed, RERUN_HELD, saidClears, type SaidHold, short } from "./base.ts";
-import { DEPLOY_WINDOW_MS, deployChanges, type DeployWord, failedAfterDeploy, shippedView, spanWords } from "./deploys.ts";
+import { DEPLOY_ITSELF, DEPLOY_WINDOW_MS, deployChanges, type DeployWord, type Episode, episodeDetail, failedAfterDeploy, failedCheck, holdWords, legacyEpisode, passedLast, readEpisode, shippedView, spanWords, withDeploy } from "./deploys.ts";
 import { span, WAKE_GRACE_MS } from "./clock.ts";
 import { type Db, TOUCH_TYPES } from "./db.ts";
 import { type About, blockersCardText, blockersIn, groupBlockers, type Own, type Pairs, pairsOf, queueable, refsText, samePairs, seenBefore, withoutBlockers, withoutIssue } from "./blockers.ts";
@@ -41,7 +41,7 @@ import { dueSlot, heldBy, issuesText, onClock, onlyIssues } from "./schedule.ts"
 import { type Tier, type TierPick, type TierTable, bedrockLaunchModel, claudeLaunchModel, claudeModelMatches, offersModel, tierLaunch, tierOf, unknownModelLine } from "./tiers.ts";
 import { bedrockSpend, readBedrockThrottle } from "./bedrock.ts";
 import { KEEP_METRICS_MS } from "./metrics.ts";
-import { autoAccepts, BODY_MAX, fileRefusal, type IssueProposal, lapsed, movedOn, sameIssue, SUGGESTION_LAPSE_MS, parseBriefing, parseGoal, parseProposals, PROPOSAL_CHOICES, proposalCardText, proposalKeyOf, proposalPattern, withRank } from "./proposals.ts";
+import { autoAccepts, BODY_MAX, fileRefusal, type IssueProposal, lapsed, movedOn, sameIssue, sameProposal, SUGGESTION_LAPSE_MS, suggestionsText, parseBriefing, parseGoal, parseProposals, PROPOSAL_CHOICES, proposalCardText, proposalKeyOf, proposalPattern, withRank } from "./proposals.ts";
 import { HUMAN_TASK, isHumanTask, taskChoices, taskLeftKey, taskSync, taskText } from "./tasks.ts";
 import { type Checkout, COMMENTS_SHOWN, headMoved, type ReviewRead, workText } from "./work-facts.ts";
 import { checksText as verifyChecksText, standingText, VERIFY_TIMEOUT_MS, VERIFY_TURNS, verifierPorts, verifierStack } from "./verifier.ts";
@@ -77,9 +77,10 @@ export interface RunDeps {
   /**
    * `off`: the roles the project turned off, by name: they never run.
    * `merge.auto`: whether a pull request the reviewer passed is merged instead of handed over.
+   * `merge.holdOnFailedDeploy`: whether auto-merge waits while the last release went live and a check after it failed (`deployHold`); on unless false.
    * `localStack`: whether the project's local stack is open to its runs on this machine (`localStackHere`); left out, it is not.
    */
-  settings(): { permissions: Permissions; model: string | null; off: string[]; merge: { auto: boolean; method: MergeMethod; allowSetup?: string[]; train?: Partial<TrainConfig> }; review?: { rounds: number }; hosts?: string[]; mcpServers?: Record<string, McpServer>; lanes?: Lane[]; tiers?: TierTable | null; agent?: string; localStack?: boolean };
+  settings(): { permissions: Permissions; model: string | null; off: string[]; merge: { auto: boolean; method: MergeMethod; allowSetup?: string[]; holdOnFailedDeploy?: boolean; train?: Partial<TrainConfig> }; review?: { rounds: number }; hosts?: string[]; mcpServers?: Record<string, McpServer>; lanes?: Lane[]; tiers?: TierTable | null; agent?: string; localStack?: boolean };
   /** The daemon's port, which no run's range of ports may hold (`portRange`); none without it. */
   daemonPort?(): number;
   /**
@@ -668,6 +669,7 @@ export class RunManager {
       codeHost: this.d.codeHost,
       yard: this.d.yard,
       config: () => ({ train: this.d.settings().merge.train, auto: this.d.settings().merge.auto, live: this.d.live?.() ?? true }),
+      held: () => this.deployHold(),
       branchOf: (run) => db.getRun(run)?.branch ?? null,
       baseFailed: async () => ((await this.baseState()) ? this.baseFailing() : this.d.codeHost.baseChecks ? null : []),
       baseRed: async () => {
@@ -1245,7 +1247,7 @@ export class RunManager {
     const ports = wantsStack ? portRange(db.liveRuns().flatMap((r) => (r.ports ? [r.ports] : [])), this.d.daemonPort?.() ?? 0) : null;
     if (wantsStack && !ports) this.noPorts.add(id);
     const promptFile = join(runDir, "prompt.txt");
-    const vars: Record<Exclude<PlaceholderName, (typeof CARD_PLACEHOLDERS)[number]>, string | number> = { ask: this.agentOf(kind).ask, number: issue.id, issue: issueRef(issue.id), title: issue.title, body: issue.body || "(no description)", url: issue.url, repo: project, branch, base: this.d.baseBranch, pr: after?.pr ?? "", lane, lanes: lanesText(this.lanes()), stack: stackText(this.stack(ports), "session"), event: after?.vars?.event ?? "", issues: after?.vars?.issues ?? "", goal: this.goal() || "(no goal yet)", ...planWords(this.d.tracker.kind, issue.id, comments) };
+    const vars: Record<Exclude<PlaceholderName, (typeof CARD_PLACEHOLDERS)[number]>, string | number> = { ask: this.agentOf(kind).ask, number: issue.id, issue: issueRef(issue.id), title: issue.title, body: issue.body || "(no description)", url: issue.url, repo: project, branch, base: this.d.baseBranch, pr: after?.pr ?? "", lane, lanes: lanesText(this.lanes()), stack: stackText(this.stack(ports), "session"), event: after?.vars?.event ?? "", issues: after?.vars?.issues ?? "", goal: this.goal() || "(no goal yet)", suggestions: suggestionsText(this.proposals().map((x) => x.proposal)), ...planWords(this.d.tracker.kind, issue.id, comments) };
     const notes = [...(deps.length ? [depsLine(deps)] : []), ...(after?.note ? [after.note] : [])];
     const withNote = (prompt: string) => (notes.length ? `${prompt.trimEnd()}\n\n${notes.join("\n\n")}\n` : prompt);
     writePrivate(promptFile, withNote(fillPrompt(promptFor(role, kind), vars)));
@@ -3077,6 +3079,9 @@ export class RunManager {
       reread: () => REREAD,
     };
     for (const x of [...line, ...out]) x.text = words[x.state](x);
+    // While auto-merge waits on a failed release, the ones that would merge say so, each in its place.
+    const hold = this.deployHold();
+    if (hold) for (const x of line) if (x.state === "waiting" || x.state === "next") x.text = hold;
     // With the train on, one that only waits says which train it is on, and with whom.
     if (this.train.on()) for (const x of line) if (x.state === "waiting" || x.state === "next") x.text = this.train.why(x.pr);
     return [...line, ...[...new Map(out.map((x) => [x.pr, x])).values()]];
@@ -3190,6 +3195,9 @@ export class RunManager {
       this.event(run, "shogun", "merge.held", `pull request #${pr} is left to the owner: ${kept}`);
       return this.finishReady(run, pr, state.url, `${REVIEWED}; not merged on its own: ${kept}`);
     }
+    // The last release went live and its check failed: nothing more is merged on top of it. It keeps its place in the line.
+    const hold = this.deployHold();
+    if (hold && !(train && this.train.state().car?.riders.some((r) => r.pr === pr))) return this.queue(run, hold);
     // With the train on it is not merged alone: it rides the next train, which is checked against the base as it is then.
     if (train) {
       this.aboard.set(pr, { pr, head: state.head, run: run.id, title: run.title });
@@ -3413,8 +3421,8 @@ export class RunManager {
   /**
    * The `PROPOSE …` lines a message ends with, from a role's report (`run`) or the product manager's
    * chat (no run): each is a `suggestion` card the owner accepts or rejects on What's next, kept as
-   * HR's proposals are; an older open proposal on the same issue (or a new issue of the same title)
-   * is replaced. A new issue on a tracker that cannot file one is left out, with a `proposal.failed`
+   * HR's proposals are; while a proposal on the same issue (or a new issue of the same title) is open,
+   * a new one writes that card again in place (`proposal.updated`), and the same one again adds nothing. A new issue on a tracker that cannot file one is left out, with a `proposal.failed`
    * event. Nothing moves here. Returns the proposals made.
    */
   async propose(message: string, run: Run | null, by = "product-manager"): Promise<IssueProposal[]> {
@@ -3454,12 +3462,28 @@ export class RunManager {
         else this.d.db.addEvent(this.d.project, null, by, "proposal.skipped", summary);
         continue;
       }
-      // One open suggestion per issue: a card on it is replaced, one whose kept proposal was lost too (`sameIssue`).
-      for (const open of this.d.db.suggestionCards(this.d.project)) {
+      // One open suggestion per issue, and one card for it as long as it is open: the oldest card on the issue is
+      // kept (one whose kept proposal was lost too, `sameIssue`), and any other an older build left is closed.
+      const [open, ...others] = this.d.db.suggestionCards(this.d.project).filter((c) => {
+        const kept = this.proposalOf(c);
+        return sameIssue({ issue: c.issue, key: kept ? proposalKeyOf(kept) : null }, p);
+      });
+      for (const other of others) {
+        this.d.db.closeCard(other.id, "dismissed", "replaced");
+        this.d.db.deleteSetting(this.proposalKey(other.id));
+      }
+      if (open) {
         const kept = this.proposalOf(open);
-        if (!sameIssue({ issue: open.issue, key: kept ? proposalKeyOf(kept) : null }, p)) continue;
-        this.d.db.closeCard(open.id, "dismissed", "replaced");
-        this.d.db.deleteSetting(this.proposalKey(open.id));
+        // Proposed again as it stands: nothing is added, and the card keeps its age.
+        if (kept && sameProposal(kept, p)) continue;
+        // A new proposal on it: the card is written again in place, and its clocks start again.
+        this.d.db.rewriteSuggestion(open.id, question, detail);
+        this.d.db.setSetting(this.proposalKey(open.id), JSON.stringify(p));
+        const summary = `${run?.role ?? by} now proposes to ${p.what}${kept ? `, where it proposed to ${kept.what}` : ""}: ${p.why}`.slice(0, 300);
+        if (run) this.event(run, "shogun", "proposal.updated", summary);
+        else this.d.db.addEvent(this.d.project, null, by, "proposal.updated", summary);
+        proposals.push(p);
+        continue;
       }
       const card = this.d.db.openCard({ project: this.d.project, run_id: run?.id ?? null, issue: p.issue || null, kind: "suggestion", question, detail, choices: PROPOSAL_CHOICES, recommended: 0, replace: false });
       this.d.db.setSetting(this.proposalKey(card.id), JSON.stringify(p));
@@ -4358,6 +4382,7 @@ export class RunManager {
     const { merge } = this.d.settings();
     // Only what auto-merge would say of them needs the submodules; unread, none is named.
     const submodules = merge.auto && groups.size ? ((await this.submodulePaths()) ?? []) : [];
+    const hold = this.deployHold();
     return Promise.all(
       [...groups.values()].map(async (group) => {
         const run = group.at(-1)!;
@@ -4383,6 +4408,8 @@ export class RunManager {
                     ? `auto-merge leaves it to you: ${kept}`
                     : !pr
                       ? "auto-merge waits: the code host did not answer"
+                      : hold
+                        ? `auto-merge waits: ${hold}`
                       : this.d.db.liveRuns(this.d.project).some((r) => r.pr === run.pr || r.issue === run.issue)
                         ? "auto-merge merges it once the run on it is done"
                         : pr.checks === "pending"
@@ -4679,6 +4706,8 @@ export class RunManager {
     // One merge at a time per project, as the merge line does: never while a pull request is landing or
     // waits in the line (it merges first, on checks that ran against the base before this one joins it).
     if (this.landing !== null || this.mergeLine().length > 0) return false;
+    // Nor on top of a release whose check failed after it went live (`deployHold`): it stays handed over meanwhile.
+    if (this.deployHold()) return false;
     const review = this.verdict(pr);
     if (review.verdict !== "ok" || review.reread || state.checks !== "green" || state.mergeable === false) return false;
     // Taken before the first await, so the merge line's `land` queues behind this merge while it is made.
@@ -5295,6 +5324,11 @@ export class RunManager {
     const first = !this.caughtUp;
     this.caughtUp = true;
     if (first) this.rereadPlans();
+    // After a start, and once the verifier can run (its role on, the project live): the follow-up cards left before it could, once each.
+    // Before the open cards are read again, so a card that is the verifier's is not triage's first.
+    const verifierOn = this.verifier.on() && (this.d.live?.() ?? true);
+    if (verifierOn && !this.verifierWasOn) this.verifier.catchUp();
+    this.verifierWasOn = verifierOn;
     if (first) await this.reconcileCards().catch((e) => this.d.db.addEvent(this.d.project, null, "shogun", "reconcile.failed", `the open cards were not read again: ${(e as Error).message}`));
     // After a start, and once the CTO is turned on: the project's own open questions it never read.
     const ctoOn = !!this.ctoRole();
@@ -5660,6 +5694,8 @@ export class RunManager {
     return (this.verifying ??= this.makeVerifier());
   }
   private verifying?: Verifier;
+  /** Whether the verifier could run on the last pass: once it can, after a start or its role turned on, the follow-up cards left before are its (`Verifier.catchUp`). */
+  private verifierWasOn = false;
 
   private makeVerifier(): Verifier {
     return new Verifier({
@@ -5778,6 +5814,8 @@ export class RunManager {
       live,
       stuck: card.kind === "stuck" && !card.run_id ? stuck : null,
       reviewed: card.kind === "report" && (card.before?.question ?? card.question).includes(REVIEWED),
+      // A report's reason is said of its pull request as it stands: merged by any run on it, open, or never opened.
+      ...(card.kind === "report" && run ? { pr: run.pr == null ? ("none" as const) : run.merged_at != null || this.d.db.prRuns(this.d.project, run.pr).some((r) => r.merged_at != null) ? ("merged" as const) : ("open" as const) } : {}),
       ask: this.d.db.triageRules(this.d.project).filter((r) => r.status === "ask" && r.kind === card.kind).map((r) => r.pattern),
     };
   }
@@ -6039,6 +6077,7 @@ export class RunManager {
       event: "",
       issues: "",
       goal: this.goal() || "(no goal yet)",
+      suggestions: "",
       ...planWords(this.d.tracker.kind, ""),
       number: "",
       issue: "(the project)",
@@ -6276,6 +6315,7 @@ export class RunManager {
       event: "",
       issues: "",
       goal: this.goal() || "(no goal yet)",
+      suggestions: "",
       ...planWords(this.d.tracker.kind, run.issue),
       number: run.issue,
       issue: issueRef(run.issue),
@@ -6611,10 +6651,11 @@ export class RunManager {
     if (!source) return;
     const { codeHost, db, project } = this.d;
     if (source.kind === "workflow" ? !codeHost.deploys : !codeHost.deployStatuses) return;
+    this.foldDeployCards();
     const merged = db.mergedRuns(now - DEPLOY_WINDOW_MS, project);
     if (!merged.length) return;
     // A merge live on a run whose later jobs failed is read again while that deploy's card is open, so it closes once they pass.
-    const carded = new Set(db.openCards(undefined, project).flatMap((c) => (c.kind === "stuck" && !c.run_id ? [db.setting(`${project}:deploy.card:${c.id}`)] : [])).filter((id): id is string => id !== null));
+    const carded = new Set(this.deployCards().flatMap((c) => c.episode.deploys.map((d) => String(d.run))));
     const live = new Set(db.shipped(project).filter((s) => s.state === "live" && !carded.has(String(s.deploy_run))).map((s) => s.pr));
     const all = [...new Map(merged.map((r) => [r.pr!, { pr: r.pr!, mergedAt: r.merged_at! }])).values()];
     const merges = all.filter((m) => !live.has(m.pr));
@@ -6647,11 +6688,11 @@ export class RunManager {
         // Live, but a job after the deploy failed: said as a failure too, and the card offers to rerun only those jobs.
         if (c.run.afterDeploy?.length) {
           db.addEvent(project, first?.id ?? null, "code-host", "deploy.failed", `deploy ${c.run.id} is live, but ${c.run.afterDeploy.join(", ")} failed after it${carrying}: ${c.run.url}`);
-          if (first) await this.deployFailedCard(first, c.run.id, c.run.url, c.run.afterDeploy);
+          await this.deployFailedCard(first, c.run.id, c.run.url, c.carries, c.run.afterDeploy);
         }
       } else {
         db.addEvent(project, first?.id ?? null, "code-host", "deploy.failed", `deploy ${c.run.id} failed${carrying}: ${c.run.url}`);
-        if (first) await this.deployFailedCard(first, c.run.id, c.run.url);
+        await this.deployFailedCard(first, c.run.id, c.run.url, c.carries);
       }
     }
     for (const s of shippedView(merges, runs)) {
@@ -6667,8 +6708,88 @@ export class RunManager {
         }
       }
     }
+    // The latest deploy passed: whatever failed before it is over, so its card closes and auto-merge goes on.
+    const passed = passedLast(runs);
+    if (passed) {
+      for (const { card, episode } of this.deployCards()) {
+        db.closeCard(card.id, "dismissed", `deploy ${passed.id} passed`);
+        db.addEvent(project, null, "shogun", "card.closed", `deploy ${passed.id} passed: the card on ${episode.check === DEPLOY_ITSELF ? "the failed deploy" : `${episode.check} failing after a deploy`} is closed${this.holdsMerges(episode) ? ", and auto-merge goes on" : ""}`);
+        this.d.changed();
+      }
+    }
     db.setSetting(key, JSON.stringify(next));
     if (changes.length) this.d.changed();
+  }
+
+  /**
+   * The project's deploy cards that still wait for the owner (snoozed ones and those still being read too), each
+   * with its episode: the check that fails and every deploy that failed on it. A card an older build opened
+   * has none kept, and gets it from its own words (`legacyEpisode`).
+   */
+  private deployCards(): Array<{ card: Card; episode: Episode }> {
+    const { db, project } = this.d;
+    return db.stuckCards(project).flatMap((card) => {
+      const run = db.setting(`${project}:deploy.card:${card.id}`);
+      if (run === null) return [];
+      return [{ card, episode: readEpisode(db.setting(`${project}:deploy.episode:${card.id}`)) ?? legacyEpisode(card.question, card.detail, Number(run)) }];
+    });
+  }
+
+  /** Whether auto-merge waits on an episode: the release went live and a check after it failed, with `merge.auto` on and `merge.holdOnFailedDeploy` not turned off. */
+  private holdsMerges(e: Episode): boolean {
+    const { merge } = this.d.settings();
+    return e.smoke && merge.auto && merge.holdOnFailedDeploy !== false;
+  }
+
+  /**
+   * Why auto-merge waits now, or null: while a card is open on a release that went live and whose check then
+   * failed, nothing more is merged on top of it. It ends with the card: a later deploy passes (`followDeploys`
+   * closes it) or the owner answers or dismisses it. The owner's own merge click is never held.
+   */
+  deployHold(): string | null {
+    const held = this.deployCards().find((c) => this.holdsMerges(c.episode));
+    return held ? holdWords(held.episode.check) : null;
+  }
+
+  /** Writes a deploy card's episode: the settings, the detail listing every deploy with what it carried, and the choices naming the latest run, which a retry runs again. */
+  private writeEpisode(card: Card, e: Episode): void {
+    const { db, project } = this.d;
+    const latest = e.deploys.at(-1)!;
+    db.setSetting(`${project}:deploy.episode:${card.id}`, JSON.stringify(e));
+    db.setSetting(`${project}:deploy.card:${card.id}`, String(latest.run));
+    db.updateCardDetail(card.id, episodeDetail((card.detail ?? "").split("\n")[0] ?? "", e, this.holdsMerges(e)));
+    db.setCardChoices(card.id, this.deployChoices(latest.run, e.smoke));
+  }
+
+  /** A deploy card's choices: only the failed jobs again when the release is live, else the whole deploy (a workflow only), and a ci-fixer on the base. */
+  private deployChoices(runId: number, smoke: boolean): Choice[] {
+    const workflow = this.d.deploySource?.()?.kind === "workflow";
+    const fixer = !!this.roleAt("red") && !!this.d.codeHost.baseChecks;
+    return [
+      ...(workflow && smoke ? [{ label: RERUN_FAILED, description: `only the failed jobs of deploy ${runId} run again; the release is not deployed again` }] : []),
+      ...(workflow && !smoke ? [{ label: "retry the deploy", description: `the deploy workflow runs again on ${this.d.baseBranch}` }] : []),
+      ...(fixer ? [{ label: "fix the base (ci-fixer)", description: `a ci-fixer reads why ${this.d.baseBranch} fails and opens a pull request for it` }] : []),
+    ];
+  }
+
+  /**
+   * Several open cards on one failing check become one: the oldest is kept with every deploy on it, the others
+   * close. Cards an older build opened one per failed deploy are folded this way on the first pass.
+   */
+  private foldDeployCards(): void {
+    const { db, project } = this.d;
+    const byCheck = new Map<string, Array<{ card: Card; episode: Episode }>>();
+    for (const c of this.deployCards()) byCheck.set(c.episode.check, [...(byCheck.get(c.episode.check) ?? []), c]);
+    for (const [check, cards] of byCheck) {
+      if (cards.length < 2) continue;
+      const [kept, ...rest] = cards;
+      let episode = kept!.episode;
+      for (const c of rest) for (const d of c.episode.deploys) episode = withDeploy(episode, d);
+      this.writeEpisode(kept!.card, episode);
+      for (const c of rest) db.closeCard(c.card.id, "dismissed", `the same failure as card ${kept!.card.id}`);
+      db.addEvent(project, null, "shogun", "card.closed", `${cards.length} cards asked about ${check === DEPLOY_ITSELF ? "the failed deploy" : `${check} failing after a deploy`}: one is kept, with all ${episode.deploys.length} deploys on it, and ${rest.length === 1 ? "the other is" : `the other ${rest.length} are`} closed`);
+      this.d.changed();
+    }
   }
 
   /**
@@ -6700,31 +6821,42 @@ export class RunManager {
   }
 
   /**
-   * One card for a failed deploy, on the merged run's issue: retry the deploy (a workflow only: a commit status
-   * cannot be run again), or a ci-fixer on the base. When the run's deploy job passed and only another job
-   * failed (`failedAfterDeploy` over `CodeHost.deployJobs`), the card says the release is live and its retry
-   * reruns only the failed jobs. With neither choice no card opens; the `deploy.failed`
-   * event and Home's stopped item say it. A card already open for the issue is kept.
+   * One card per failing check: a failed deploy opens it on the first merge it carried (retry the deploy, a
+   * workflow only since a commit status cannot be run again, or a ci-fixer on the base; when the deploy job
+   * passed and only another job failed, `failedAfterDeploy`, the card says the release is live and its retry
+   * reruns only the failed jobs). While a card on the same check is open, a later deploy failing on it is added
+   * to that card (its detail lists every deploy with the pull requests it carried, `episodeDetail`; a
+   * `card.updated` event, no new ping), never a second card. With no choice no card opens; the `deploy.failed`
+   * event and Home's stopped item say it. Another stuck card already open on the issue is kept.
    */
-  private async deployFailedCard(merged: Run, runId: number, url: string, afterDeploy: string[] | null = null): Promise<void> {
+  private async deployFailedCard(merged: Run | null, runId: number, url: string, carries: number[], afterDeploy: string[] | null = null): Promise<void> {
     const { db, project } = this.d;
-    if (db.openCards(undefined, project).some((c) => c.kind === "stuck" && c.issue === merged.issue && !c.run_id)) return;
     const workflow = this.d.deploySource?.()?.kind === "workflow";
     // The deploy job passed and only a later one failed: the release is live, and only the failed jobs run again.
     const after = workflow && afterDeploy?.length ? afterDeploy : null;
-    const retry = workflow && !after;
-    const fixer = !!this.roleAt("red") && !!this.d.codeHost.baseChecks;
-    const choices: Choice[] = [
-      ...(after ? [{ label: RERUN_FAILED, description: `only the failed jobs of deploy ${runId} run again; the release is not deployed again` }] : []),
-      ...(retry ? [{ label: "retry the deploy", description: `the deploy workflow runs again on ${this.d.baseBranch}` }] : []),
-      ...(fixer ? [{ label: "fix the base (ci-fixer)", description: `a ci-fixer reads why ${this.d.baseBranch} fails and opens a pull request for it` }] : []),
-    ];
+    const check = failedCheck(after);
+    const deploy = { run: runId, url, prs: carries };
+    const open = this.deployCards().find((c) => c.episode.check === check);
+    if (open) {
+      const episode = withDeploy(open.episode, deploy);
+      this.writeEpisode(open.card, episode);
+      const carrying = carries.length ? ` carrying ${carries.map((pr) => `#${pr}`).join(", ")}` : "";
+      db.addEvent(project, merged?.id ?? null, "shogun", "card.updated", `${after ? `${check} failed after deploy ${runId} too` : `deploy ${runId} failed too`}${carrying}: added to the card already open on it, ${episode.deploys.length} deploys now`);
+      this.d.changed();
+      return;
+    }
+    if (!merged) return;
+    if (db.stuckCards(project).some((c) => c.issue === merged.issue)) return;
+    const choices = this.deployChoices(runId, !!after);
     if (!choices.length) return;
+    const retry = workflow && !after;
     const question = after
       ? `${issueRef(merged.issue)} ${merged.title}\nthe release of #${merged.pr} is live; ${after.join(", ")} failed after it: rerun the failed jobs, or open a ci-fixer on ${this.d.baseBranch}?`
       : `${issueRef(merged.issue)} ${merged.title}\nthe deploy of #${merged.pr} failed: ${retry ? "retry it, or open" : "open"} a ci-fixer on ${this.d.baseBranch}?`;
-    const card = db.openCard({ project, run_id: null, issue: merged.issue, kind: "stuck", question: question.slice(0, 600), detail: `${merged.url}\n\n${url}`, choices });
+    const episode: Episode = { check, smoke: !!after, deploys: [deploy] };
+    const card = db.openCard({ project, run_id: null, issue: merged.issue, kind: "stuck", question: question.slice(0, 600), detail: episodeDetail(merged.url, episode, this.holdsMerges(episode)), choices });
     db.setSetting(`${project}:deploy.card:${card.id}`, String(runId));
+    db.setSetting(`${project}:deploy.episode:${card.id}`, JSON.stringify(episode));
     db.addEvent(project, merged.id, "shogun", "card", `stuck: ${question.replace("\n", ": ")}`.slice(0, 300));
     this.d.changed();
     this.notifyStuck(card);

@@ -725,14 +725,16 @@ export interface VerifiedCheck {
   check: string;
   /** `done`: it ran and passed, with the evidence; `failed`: it ran and did not, with what was seen; `yours`: only a person can do it. */
   status: "done" | "failed" | "yours";
-  /** The command it ran, for `done` and `failed`. */
+  /** The command it ran, for `done` and `failed`; for `yours`, the one behind the part of the check it could make (a read of the code or of GitHub). */
   command?: string;
   /** The lines of its output that prove it. */
   lines?: string[];
-  /** What it saw, for `failed`. */
+  /** What it saw, for `failed`; for `yours`, what the part it could make showed. */
   saw?: string;
   /** Why it is the owner's, for `yours`. */
   why?: string;
+  /** For `yours`: exactly what was missing to run it here (the tool, the access, the person's eye). */
+  missing?: string;
 }
 
 /**

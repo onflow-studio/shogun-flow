@@ -1195,7 +1195,7 @@ describe("adapters and config", () => {
     expect(c.dispatch.maxAgents).toBe(3);
     expect(c.agent.permissions).toBeUndefined();
     expect(c.roles.review).toBe(true);
-    expect(c.merge).toEqual({ auto: false, method: "squash", allowSetup: [], train: { on: false, max: 5, waitMinutes: 3, slow: [], reruns: 1 } });
+    expect(c.merge).toEqual({ auto: false, method: "squash", allowSetup: [], holdOnFailedDeploy: true, train: { on: false, max: 5, waitMinutes: 3, slow: [], reruns: 1 } });
     expect(c.tracker.holdLabel).toBe("shogun:hold");
     expect(ConfigSchema.safeParse({ merge: { method: "fast-forward" } }).success).toBe(false);
     expect(c.roles.ciFixer).toBe(true);

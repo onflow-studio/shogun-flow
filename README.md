@@ -31,7 +31,7 @@ Running one coding agent is easy. Running five is a full-time job: tabs to watch
 - **Parallel by default.** One agent per issue, each in its own git worktree and branch, up to the cap you set. Builders are kept apart by area, a run waiting on you holds no place, and nothing new starts while the CPU or the memory is short.
 - **One inbox.** A question, a permission, a dead end: each becomes one card with lettered choices. Nothing else asks for your attention.
 - **It looks after the pull request.** Red checks go to a CI fixer, a reviewer reads the code before you do, a branch that falls behind is brought up to date.
-- **Routine questions never reach you.** A triage role answers the cards your past answers already cover. Turn the CTO on (`cto.on`, off by default) and a second reader decides the routine ones left, each listed under **Decided for you** with its reason, yours to overrule. Checks a merge leaves for you go to a verifier first.
+- **Routine questions never reach you.** A triage role answers the cards your past answers already cover. Turn the CTO on (`cto.on`, off by default) and a second reader decides the routine ones left, each listed under **Decided for you** with its reason, yours to overrule. Checks a merge leaves for you go to a verifier first; what it cannot run reaches you with what was missing and what it could read.
 - **Rough issues get planned first.** Label one `shogun:plan` and a planner reads the code, asks what only you can answer and writes the plan into the issue.
 - **Your machine, your logins.** It runs locally, binds to 127.0.0.1, and keeps every agent in a sandbox and its own worktree.
 - **Nothing is lost on a restart.** Sessions live in tmux. Close the board or restart the daemon: the runs carry on.
@@ -46,7 +46,7 @@ Running one coding agent is easy. Running five is a full-time job: tabs to watch
 2. A Claude Code or Codex session implements it and opens a pull request.
 3. Shogun Flow waits for the checks; red goes to a CI fixer on the same branch.
 4. A reviewer reads the green pull request and asks for one round of changes at most.
-5. The pull request is yours to merge, or the daemon merges it when you turn auto-merge on, one at a time or several on a merge train checked once. Agents never merge.
+5. The pull request is yours to merge, or the daemon merges it when you turn auto-merge on, one at a time or several on a merge train checked once. While the last release's check failed after it went live, auto-merge waits, so nothing more lands on a broken production; your own merge click is never held. Agents never merge.
 
 More in [How it works](docs/how-it-works.md).
 

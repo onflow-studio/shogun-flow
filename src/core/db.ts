@@ -52,7 +52,7 @@ CREATE TABLE IF NOT EXISTS shipped (
 );
 CREATE TABLE IF NOT EXISTS metrics (
   ts INTEGER PRIMARY KEY, agents INTEGER NOT NULL, merges INTEGER NOT NULL, opened INTEGER NOT NULL, answered INTEGER NOT NULL,
-  load REAL NOT NULL, memory REAL NOT NULL, headroom TEXT NOT NULL DEFAULT '{}', cpu REAL
+  load REAL NOT NULL, memory REAL NOT NULL, headroom TEXT NOT NULL DEFAULT '{}', cpu REAL, projects TEXT
 );
 CREATE TABLE IF NOT EXISTS account_usage (
   account TEXT NOT NULL, at INTEGER NOT NULL, five_hour REAL, seven_day REAL,
@@ -120,6 +120,8 @@ export class Db {
     // The CPU's busy share beside the load average: null on the samples from before it was measured.
     const metricColumns = (this.db.prepare("PRAGMA table_info(metrics)").all() as Array<{ name: string }>).map((c) => c.name);
     if (!metricColumns.includes("cpu")) this.db.exec("ALTER TABLE metrics ADD COLUMN cpu REAL");
+    // The places each project held beside the machine's count: null on the samples from before they were kept.
+    if (!metricColumns.includes("projects")) this.db.exec("ALTER TABLE metrics ADD COLUMN projects TEXT");
   }
 
   /**
@@ -471,14 +473,14 @@ export class Db {
   /** Keeps one sample; a second at the same instant replaces it. */
   sample(s: Sample): void {
     this.db
-      .prepare("INSERT OR REPLACE INTO metrics (ts, agents, merges, opened, answered, load, cpu, memory, headroom) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
-      .run(s.ts, s.agents, s.merges, s.opened, s.answered, s.load, s.cpu ?? null, s.memory, JSON.stringify(s.headroom));
+      .prepare("INSERT OR REPLACE INTO metrics (ts, agents, merges, opened, answered, load, cpu, memory, headroom, projects) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+      .run(s.ts, s.agents, s.merges, s.opened, s.answered, s.load, s.cpu ?? null, s.memory, JSON.stringify(s.headroom), s.projects ? JSON.stringify(s.projects) : null);
   }
 
   /** The samples between `since` and `until`, thinned to `points` at most, oldest first. */
   metrics(since: number, until: number, points?: number): Sample[] {
-    const rows = this.db.prepare("SELECT * FROM metrics WHERE ts >= ? AND ts <= ? ORDER BY ts").all(since, until) as Array<Row & { headroom: string }>;
-    const samples = rows.map((r) => ({ ts: Number(r.ts), agents: Number(r.agents), merges: Number(r.merges), opened: Number(r.opened), answered: Number(r.answered), load: Number(r.load), cpu: r.cpu == null ? null : Number(r.cpu), memory: Number(r.memory), headroom: JSON.parse(r.headroom || "{}") as Record<string, number> }));
+    const rows = this.db.prepare("SELECT * FROM metrics WHERE ts >= ? AND ts <= ? ORDER BY ts").all(since, until) as Array<Row & { headroom: string; projects: string | null }>;
+    const samples = rows.map((r) => ({ ts: Number(r.ts), agents: Number(r.agents), merges: Number(r.merges), opened: Number(r.opened), answered: Number(r.answered), load: Number(r.load), cpu: r.cpu == null ? null : Number(r.cpu), memory: Number(r.memory), headroom: JSON.parse(r.headroom || "{}") as Record<string, number>, projects: r.projects ? (JSON.parse(r.projects) as Record<string, number>) : null }));
     return thin(samples, since, until, points);
   }
 
@@ -694,6 +696,11 @@ export class Db {
     return (this.db.prepare("SELECT * FROM cards WHERE kind = 'task' AND status = 'open' AND project = ? ORDER BY id").all(project) as Row[]).map(card);
   }
 
+  /** A project's stuck cards on no run that still wait for the owner, oldest first: snoozed ones and those still being read too, so what follows a failure finds its card whatever the inbox shows. */
+  stuckCards(project: string): Card[] {
+    return (this.db.prepare("SELECT * FROM cards WHERE kind = 'stuck' AND run_id IS NULL AND status IN ('open', 'pending') AND project = ? ORDER BY id").all(project) as Row[]).map(card);
+  }
+
   /** The open cards the owner snoozed and whose time has not come, soonest back first: of one project, or every one. */
   snoozedCards(project?: string, now = Date.now()): Card[] {
     const rows = this.db.prepare("SELECT * FROM cards WHERE status = 'open' AND snoozed_until > ? AND (? IS NULL OR project = ?) ORDER BY snoozed_until, id").all(now, project ?? null, project ?? null);
@@ -807,6 +814,11 @@ export class Db {
     return this.db.prepare("UPDATE cards SET status = 'pending' WHERE id = ? AND status = 'open' AND cto IS NULL").run(id).changes > 0;
   }
 
+  /** An open card the verifier never held goes back to pending for it. False when it is not open or carries a record of the verifier's. */
+  pendForVerify(id: number): boolean {
+    return this.db.prepare("UPDATE cards SET status = 'pending' WHERE id = ? AND status = 'open' AND verify IS NULL").run(id).changes > 0;
+  }
+
   /** A pending card nobody reads any more opens as it is, for the owner. */
   openPending(id: number): Card | null {
     const r = this.db.prepare("UPDATE cards SET status = 'open' WHERE id = ? AND status = 'pending'").run(id);
@@ -880,6 +892,11 @@ export class Db {
   /** An open card's question and detail, written again (an edited issue's task). */
   setCardText(id: number, question: string, detail: string | null): void {
     this.db.prepare("UPDATE cards SET question = ?, detail = ? WHERE id = ? AND status = 'open'").run(question, detail, id);
+  }
+
+  /** An open suggestion written again in place when its proposal changed: new words and a new time, so its wait before it is accepted on its own, and before it lapses, starts again. */
+  rewriteSuggestion(id: number, question: string, detail: string | null, at = Date.now()): void {
+    this.db.prepare("UPDATE cards SET question = ?, detail = ?, ts = ? WHERE id = ? AND kind = 'suggestion' AND status = 'open'").run(question, detail, at, id);
   }
 
   /** An open card's choices, written again (a secret card once the owner's session is open). */

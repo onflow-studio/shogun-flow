@@ -175,7 +175,7 @@ describe("the product manager's chat", () => {
     const eleven = prompt.split("\n").find((l) => l.startsWith("  The page is slow."))!;
     expect(eleven.length).toBeLessThanOrEqual(402);
     expect(eleven.endsWith("…")).toBe(true);
-    expect(prompt).toContain("## Suggestions already open\n\nThe owner has not accepted or rejected these yet. Do not propose them again; a new proposal on the same issue replaces the open one.\n\n(none open)");
+    expect(prompt).toContain("## Suggestions already open\n\nThe owner has not accepted or rejected these yet. Do not propose them again: the same line again adds nothing, and a different proposal on the same issue replaces the open one, so make one only when something changed and say what. Where they name the original of a set of duplicates (`close #15 as a duplicate of #9`: #9), keep that original for any new duplicate.\n\n(none open)");
     expect(prompt).toMatch(/what should the agents build this week\?\n$/);
     expect(prompt).not.toMatch(/\{\{\w+\}\}/);
     // HR's chat is apart: its own lines, its own session.

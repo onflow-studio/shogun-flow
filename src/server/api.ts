@@ -1979,8 +1979,9 @@ export function makeApi(d: ApiDeps): Hono {
   });
 
   /** The scorecard over the last week, day by day (`src/core/scorecard.ts`): every served project's together, or one project's. */
-  app.get("/api/scorecard", (c) => c.json(scorecardOf(db, { projects: d.projects().map((p) => p.project), cap: d.maxAgents() })));
-  app.get("/api/p/:project/scorecard", (c) => c.json(scorecardOf(db, { projects: [served(c).project], cap: d.maxAgents() })));
+  const ownCaps = () => d.projects().map((p) => ({ project: p.project, cap: p.config.dispatch.maxAgents }));
+  app.get("/api/scorecard", (c) => c.json(scorecardOf(db, { projects: d.projects().map((p) => p.project), cap: d.maxAgents(), caps: ownCaps() })));
+  app.get("/api/p/:project/scorecard", (c) => c.json(scorecardOf(db, { projects: [served(c).project], cap: d.maxAgents(), caps: ownCaps() })));
 
   /** The accounts alone: for the rail's panel and the terminal (`shogun-flow accounts`). */
   app.get("/api/accounts", (c) => c.json({ accounts: accountsView() }));

@@ -246,7 +246,7 @@ describe("a card a merge leaves", () => {
     // Triage read it after the verifier and kept its words; the CTO's gate left it to the owner.
     expect(triaged).toBe(1);
     expect(ctoAsked).toBe(0);
-    expect(open.cto).toMatchObject({ verdict: "skipped", why: "a check left after a merge is the owner's to make" });
+    expect(open.cto).toMatchObject({ verdict: "skipped", why: "its pull request is merged, and a check the merge left failed when the verifier ran it: what happens next is the owner's" });
     expect(open.question).toBe("#7 Add a health endpoint: pull request #41 is merged; 1 check failed when the verifier ran it, 1 verified");
     expect(open.detail!.split("\n").slice(0, 5)).toEqual(["Follow-up for you:", "Failed when the verifier ran it:", `- ${CHECKS[1]}`, "  saw: the migrator stops on migration 0042", "  ran: pnpm db:migrate"]);
     expect(open.detail).toContain(`Verified at 9c1d2e3:\n- ${CHECKS[0]}`);
@@ -272,8 +272,37 @@ describe("a card a merge leaves", () => {
     expect(open).toMatchObject({ status: "open", verify: { state: "yours" } });
     expect(open.question).toBe("#7 Add a health endpoint: pull request #41 is merged; 1 check is left for you, 1 verified");
     expect(open.detail).toBe(["Follow-up for you:", "Left for you:", `- ${CHECKS[0]} (needs Docker, which is closed to the session)`, "", "Verified at 9c1d2e3:", `- ${CHECKS[1]}`, "  ran: pnpm db:migrate", "  > 42 migrations applied"].join("\n"));
-    expect(events("verify.yours")).toHaveLength(1);
+    expect(events("verify.yours").map((e) => e.summary)).toEqual([`pull request #41: 1 of 2 checks left for the owner, the verifier did the rest; missing: ${CHECKS[0]} (needs Docker, which is closed to the session)`]);
     expect(db.suggestionCards("acme/widgets")).toEqual([]);
+  });
+
+  it("says per check what was missing and what it could read when it can finish none of them", async () => {
+    verify = async () =>
+      json([
+        { n: 1, status: "yours", why: "needs Docker", missing: "Docker, to build the image: containers are closed to this session" },
+        { n: 2, status: "yours", why: "needs the migrator against a database", missing: "a local database: the local stack is closed to sessions here", saw: "the migration file is in the merge and the checks passed on it", command: "gh pr view 41 --repo acme/widgets --json statusCheckRollup", lines: ["db / migrate  SUCCESS"] },
+      ]);
+    const { card } = await merged();
+    await runs.monitor();
+    await settled(card.id);
+    const open = db.getCard(card.id)!;
+    expect(open).toMatchObject({ status: "open", verify: { state: "yours" } });
+    expect(open.question).toBe("#7 Add a health endpoint: pull request #41 is merged; 2 checks are left for you");
+    expect(open.detail).toBe(
+      [
+        "Follow-up for you:",
+        "Left for you:",
+        `- ${CHECKS[0]} (needs Docker)`,
+        "  missing: Docker, to build the image: containers are closed to this session",
+        `- ${CHECKS[1]} (needs the migrator against a database)`,
+        "  missing: a local database: the local stack is closed to sessions here",
+        "  what it could check: the migration file is in the merge and the checks passed on it",
+        "  ran: gh pr view 41 --repo acme/widgets --json statusCheckRollup",
+        "  > db / migrate  SUCCESS",
+      ].join("\n"),
+    );
+    expect(open.verify!.checks![1]).toMatchObject({ status: "yours", missing: "a local database: the local stack is closed to sessions here", command: "gh pr view 41 --repo acme/widgets --json statusCheckRollup" });
+    expect(events("verify.yours").map((e) => e.summary)).toEqual([`pull request #41: the verifier finished none of the 2 checks (it made part of 1); missing: ${CHECKS[0]} (Docker, to build the image: containers are closed to this session); ${CHECKS[1]} (a local database: the local stack is closed to sessions here)`]);
   });
 
   it("never loses the card when the verifier itself fails: it goes to the owner as written", async () => {
@@ -395,6 +424,74 @@ describe("the line", () => {
   });
 });
 
+describe("a card left before the verifier could run", () => {
+  /** A card a merge left while the role was off: it reached the owner as written. */
+  const left = async () => {
+    off = ["verifier"];
+    const { card } = await merged();
+    await settled(card.id);
+    expect(db.getCard(card.id)).toMatchObject({ status: "open", verify: null });
+    off = [];
+    return card;
+  };
+
+  it("is picked up on the first pass after a start: out of the inbox, its checks run, and it closes itself", async () => {
+    const card = await left();
+    runs = new RunManager(deps);
+    await runs.monitor();
+    expect(events("verify.queued").map((e) => e.summary)).toEqual([`card ${card.id}: left for the owner before the verifier could run the 2 checks; it runs them now, and the card is out of the inbox until it has`]);
+    await settled(card.id);
+    expect(db.getCard(card.id)).toMatchObject({ status: "answered", verify: { state: "done" } });
+    expect(asked).toHaveLength(1);
+  });
+
+  it("is picked up once: a card the verifier handed back stays the owner's across the next start", async () => {
+    const card = await left();
+    verify = async () => json([yours(1), yours(2)]);
+    runs = new RunManager(deps);
+    await runs.monitor();
+    await settled(card.id);
+    expect(db.getCard(card.id)).toMatchObject({ status: "open", verify: { state: "yours" } });
+    runs = new RunManager(deps);
+    await runs.monitor();
+    await runs.monitor();
+    expect(db.getCard(card.id)).toMatchObject({ status: "open", verify: { state: "yours" } });
+    expect(events("verify.queued")).toHaveLength(1);
+    expect(asked).toHaveLength(1);
+  });
+
+  it("is picked up without a restart once the role is turned on, and never in a dry run", async () => {
+    off = ["verifier"];
+    const { card } = await merged();
+    await settled(card.id);
+    await runs.monitor();
+    expect(db.getCard(card.id)).toMatchObject({ status: "open", verify: null });
+    off = [];
+    live = false;
+    await runs.monitor();
+    expect(db.getCard(card.id)).toMatchObject({ status: "open", verify: null });
+    live = true;
+    await runs.monitor();
+    await settled(card.id);
+    expect(db.getCard(card.id)).toMatchObject({ status: "answered", verify: { state: "done" } });
+  });
+
+  it("leaves alone a card that lists no check, one the owner answered and one of another kind", async () => {
+    const card = await left();
+    db.closeCard(card.id, "answered", "done by hand");
+    const builder = db.getRun(card.run_id!)!;
+    const plain = db.openCard({ project: "acme/widgets", run_id: builder.id, kind: "report", question: "pull request #41 is ready", detail: "no follow-up here" });
+    const blocked = db.openCard({ project: "acme/widgets", run_id: builder.id, kind: "blocked", question: "blocked", detail: card.detail });
+    runs = new RunManager({ ...deps, roles: () => [BUILDER, REVIEWER, VERIFIER] });
+    await runs.monitor();
+    expect(events("verify.queued")).toEqual([]);
+    expect(db.getCard(card.id)).toMatchObject({ status: "answered", answer: "done by hand", verify: null });
+    expect(db.getCard(plain.id)!.verify).toBeNull();
+    expect(db.getCard(blocked.id)!.verify).toBeNull();
+    expect(asked).toHaveLength(0);
+  });
+});
+
 describe("with the verifier off", () => {
   it("the card goes its way as before: triage, then the owner", async () => {
     off = ["verifier"];
@@ -403,6 +500,8 @@ describe("with the verifier off", () => {
     expect(db.getCard(card.id)).toMatchObject({ status: "open", verify: null, triage: "failed" });
     expect(asked).toHaveLength(0);
     expect(events("verify.queued")).toEqual([]);
+    // The CTO's gate says of it what is true: the pull request is merged, never that it waits for the merge.
+    expect(events("cto.skipped").map((e) => e.summary)).toEqual([`report: card ${card.id} not read: its pull request is merged, and the checks the merge left are the owner's to make`]);
   });
 
   it("a card already in the line goes to the owner as written once the role is turned off", async () => {

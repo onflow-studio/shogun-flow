@@ -2691,7 +2691,7 @@ describe("auto-merge", () => {
 
   it("is off by default: a reviewed, green pull request is handed over", async () => {
     merge = ConfigSchema.parse({}).merge;
-    expect(merge).toEqual({ auto: false, method: "squash", allowSetup: [], train: { on: false, max: 5, waitMinutes: 3, slow: [], reruns: 1 } });
+    expect(merge).toEqual({ auto: false, method: "squash", allowSetup: [], holdOnFailedDeploy: true, train: { on: false, max: 5, waitMinutes: 3, slow: [], reruns: 1 } });
     const run = await reviewed();
     expect(merges()).toEqual([]);
     expect(tracker.log).toEqual(["claim 7", "handOver 7 41"]);
@@ -5693,11 +5693,15 @@ describe("roles on a trigger", () => {
     const lapses = () => db.activity(["acme/widgets"], { kind: "cards", limit: 20 }).events.filter((e) => e.type === "proposal.lapsed").map((e) => e.summary);
     await runs.propose("PROPOSE later #12: not now", null);
     const [first] = db.suggestionCards("acme/widgets");
-    // Its kept proposal lost, the card is still the issue's one suggestion: a new one replaces it.
+    // Its kept proposal lost, the card is still the issue's one suggestion: a new one is written onto it.
     db.deleteSetting(`acme/widgets:hr.proposal:${first!.id}`);
     await runs.propose("PROPOSE wont-do #12: a duplicate of #9 in effect\nPROPOSE duplicate #34 of #9: the same ask\nPROPOSE next #8: it is small", null);
-    expect(db.getCard(first!.id)).toMatchObject({ status: "dismissed", answer: "replaced" });
-    expect(db.suggestionCards("acme/widgets").map((c) => c.issue)).toEqual(["12", "34", "8"]);
+    expect(db.getCard(first!.id)).toMatchObject({ status: "open", question: "#12\nThe product manager proposes to mark #12 as won't do." });
+    expect(db.suggestionCards("acme/widgets").map((c) => [c.id, c.issue])).toEqual([
+      [first!.id, "12"],
+      [first!.id + 1, "34"],
+      [first!.id + 2, "8"],
+    ]);
     // Nothing moved on: every one stays, and the tracker not answering lapses none.
     tracker.open = async () => [ISSUE, OTHER, { ...OTHER, id: "12" }, { ...OTHER, id: "34" }];
     await runs.autoAcceptProposals(Date.now(), () => tracker.open());
@@ -5782,6 +5786,51 @@ describe("roles on a trigger", () => {
     const open = db.suggestionCards("acme/widgets");
     expect(open).toHaveLength(1);
     expect(runs.proposalOf(open[0]!)).toMatchObject({ move: "wont-do", issue: "90" });
+  });
+
+  it("adds nothing for a suggestion made again as it stands, and writes a changed one onto the open card", async () => {
+    const events = (type: string) =>
+      db
+        .events(200, "acme/widgets")
+        .filter((e) => e.type === type)
+        .map((e) => e.summary)
+        .reverse();
+    const made = await runs.propose("PROPOSE done #12: the export is on the base\nPROPOSE duplicate #34 of #9: the same crash", null);
+    expect(made).toHaveLength(2);
+    const cards = db.suggestionCards("acme/widgets");
+    for (const c of cards) db.rewriteSuggestion(c.id, c.question, c.detail, Date.now() - 3_600_000);
+    const before = db.suggestionCards("acme/widgets");
+    // Six hours later it says the same in other words: no card, no event, and each card keeps its age.
+    expect(await runs.propose("PROPOSE done #12: I saw the export button and its endpoint on main\nPROPOSE duplicate #34 of #9: reported twice", null)).toEqual([]);
+    expect(db.suggestionCards("acme/widgets")).toEqual(before);
+    expect(events("proposal")).toHaveLength(2);
+    expect(events("proposal.updated")).toEqual([]);
+    expect(db.getCard(cards[1]!.id + 1)).toBeNull();
+    // A different move on #12: the same card, written again, its clock started again; #34 untouched.
+    const changed = await runs.propose("PROPOSE later #12: the export moved to next quarter since", null);
+    expect(changed.map((c) => c.what)).toEqual(["move #12 to later"]);
+    const after = db.suggestionCards("acme/widgets");
+    expect(after.map((c) => c.id)).toEqual(cards.map((c) => c.id));
+    expect(after[0]!.question).toBe("#12\nThe product manager proposes to move #12 to later.");
+    expect(after[0]!.detail).toBe("the export moved to next quarter since");
+    expect(after[0]!.ts).toBeGreaterThan(before[0]!.ts);
+    expect(after[1]).toEqual(before[1]);
+    expect(events("proposal.updated")).toEqual(["product-manager now proposes to move #12 to later, where it proposed to close #12 as done: the export moved to next quarter since"]);
+    expect(runs.proposals().map((x) => x.proposal.what)).toEqual(["move #12 to later", "close #34 as a duplicate of #9"]);
+    expect(db.getCard(cards[1]!.id + 1)).toBeNull();
+  });
+
+  it("tells a role on a clock its own open suggestions, so it keeps to them", async () => {
+    await runs.propose("PROPOSE duplicate #34 of #9: the same crash", null);
+    extraRoles = [parseRole("product-manager.md", "---\nname: product-manager\non: every 6h\n---\nOpen:\n{{suggestions}}", "repository")];
+    await runs.monitor();
+    const [pm] = db.liveRuns();
+    expect(prompt(pm!.id)).toBe("Open:\n- close #34 as a duplicate of #9: the same crash");
+    await says(pm!.id, "Nothing new.");
+    for (const c of db.suggestionCards("acme/widgets")) runs.rejectProposal(c.id);
+    db.updateRun(pm!.id, { started_at: Date.now() - 7 * 3_600_000 });
+    await runs.monitor();
+    expect(prompt(db.liveRuns()[0]!.id)).toBe("Open:\n(none open)");
   });
 
   it("a scheduled product manager's report keeps its briefing and its suggested goal per project, with events, beside its proposals", async () => {
@@ -6328,6 +6377,192 @@ describe("the deploys", () => {
     await runs.answer(card!.id, { option: 1 });
     expect(db.liveRuns().map((r) => [r.role, r.issue])).toEqual([["ci-fixer", "base-deadbee"]]);
     expect(db.getCard(card!.id)).toMatchObject({ status: "answered", answer: "fix the base (ci-fixer)" });
+  });
+
+  describe("a check that keeps failing deploy after deploy", () => {
+    /** Issue 8's pull request #42, merged `ago` ms ago. */
+    const mergedOther = async (ago: number) => {
+      const run = await runs.start(OTHER, "dispatcher");
+      db.updateRun(run.id, { status: "done", outcome: "ready", pr: 42, ended_at: Date.now() - ago - MIN, merged_at: Date.now() - ago });
+      return db.getRun(run.id)!;
+    };
+
+    beforeEach(() => {
+      tracker.deployJobs = async () => [
+        { name: "deploy", conclusion: "success" },
+        { name: "smoke", conclusion: "failure" },
+      ];
+    });
+
+    it("adds a later deploy that fails the same check to the open card instead of opening another", async () => {
+      await merged(60 * MIN);
+      deploys = [dep(Date.now() - 50 * MIN, { conclusion: "failure" })];
+      await runs.monitor();
+      const [card] = db.openCards();
+      const other = await mergedOther(30 * MIN);
+      deploys = [deploys[0]!, dep(Date.now() - 20 * MIN, { conclusion: "failure" })];
+      await runs.monitor();
+      await runs.monitor();
+      const stuck = db.openCards().filter((c) => c.kind === "stuck");
+      expect(stuck.map((c) => c.id)).toEqual([card!.id]);
+      // One question, as asked the first time; the detail lists each deploy with what it carried.
+      expect(stuck[0]!.question).toBe(card!.question);
+      expect(stuck[0]!.detail).toBe(
+        [
+          "https://github.com/acme/widgets/issues/7",
+          "",
+          "smoke failed after each of these 2 deploys went live:",
+          "- deploy 9000, carrying #41: https://github.com/acme/widgets/actions/runs/9000",
+          "- deploy 9001, carrying #42: https://github.com/acme/widgets/actions/runs/9001",
+        ].join("\n"),
+      );
+      expect(db.runEvents(other.id).filter((e) => e.type === "card.updated").map((e) => e.summary)).toEqual(["smoke failed after deploy 9001 too carrying #42: added to the card already open on it, 2 deploys now"]);
+      expect(db.runEvents(other.id).filter((e) => e.type === "card")).toEqual([]);
+      // Its rerun reruns the latest deploy's failed jobs.
+      expect(stuck[0]!.choices[0]).toMatchObject({ label: "rerun the failed jobs", description: "only the failed jobs of deploy 9001 run again; the release is not deployed again" });
+      await runs.answer(card!.id, { option: 0 });
+      expect(reran).toEqual([-9001]);
+    });
+
+    it("adds it to a snoozed card too, and opens a card of its own for a different check", async () => {
+      await merged(60 * MIN);
+      deploys = [dep(Date.now() - 50 * MIN, { conclusion: "failure" })];
+      await runs.monitor();
+      const [card] = db.openCards();
+      db.snoozeCard(card!.id, Date.now() + 60 * MIN);
+      await mergedOther(30 * MIN);
+      deploys = [deploys[0]!, dep(Date.now() - 20 * MIN, { conclusion: "failure" })];
+      await runs.monitor();
+      expect(db.openCards().filter((c) => c.kind === "stuck")).toEqual([]);
+      expect(db.getCard(card!.id)!.detail).toContain("- deploy 9001, carrying #42");
+      // Another check fails after the next deploy: that is another question.
+      tracker.deployJobs = async () => [
+        { name: "deploy", conclusion: "success" },
+        { name: "migrations", conclusion: "failure" },
+      ];
+      const third = await runs.start({ ...OTHER, id: "9", title: "Add a ping endpoint" }, "dispatcher");
+      db.updateRun(third.id, { status: "done", outcome: "ready", pr: 43, ended_at: Date.now() - 11 * MIN, merged_at: Date.now() - 10 * MIN });
+      deploys = [...deploys, dep(Date.now() - 5 * MIN, { conclusion: "failure" })];
+      await runs.monitor();
+      expect(db.openCards().filter((c) => c.kind === "stuck").map((c) => c.question)).toEqual(["#9 Add a ping endpoint\nthe release of #43 is live; migrations failed after it: rerun the failed jobs, or open a ci-fixer on main?"]);
+    });
+
+    it("folds the cards an older build opened one per failed deploy into the oldest", async () => {
+      const a = await merged(60 * MIN);
+      const b = await mergedOther(30 * MIN);
+      const old = (run: Run, pr: number, deploy: number) => {
+        const card = db.openCard({ project: "acme/widgets", run_id: null, issue: run.issue, kind: "stuck", question: `#${run.issue} ${run.title}\nthe release of #${pr} is live; smoke failed after it: rerun the failed jobs, or open a ci-fixer on main?`, detail: `${run.url}\n\nhttps://github.com/acme/widgets/actions/runs/${deploy}`, choices: [{ label: "rerun the failed jobs" }] });
+        db.setSetting(`acme/widgets:deploy.card:${card.id}`, String(deploy));
+        return card;
+      };
+      const first = old(a, 41, 9000);
+      const second = old(b, 42, 9001);
+      deploys = [dep(Date.now() - 50 * MIN, { conclusion: "failure" }), dep(Date.now() - 20 * MIN, { conclusion: "failure" })];
+      db.setSetting("acme/widgets:deploys", JSON.stringify({ 9000: "live", 9001: "live" }));
+      await runs.monitor();
+      expect(db.getCard(second.id)).toMatchObject({ status: "dismissed", answer: `the same failure as card ${first.id}` });
+      const kept = db.getCard(first.id)!;
+      expect(kept.status).toBe("open");
+      expect(kept.detail).toContain("smoke failed after each of these 2 deploys went live:\n- deploy 9000, carrying #41: https://github.com/acme/widgets/actions/runs/9000\n- deploy 9001, carrying #42: https://github.com/acme/widgets/actions/runs/9001");
+      expect(db.events(100, "acme/widgets").find((e) => e.type === "card.closed")!.summary).toBe("2 cards asked about smoke failing after a deploy: one is kept, with all 2 deploys on it, and the other is closed");
+    });
+  });
+
+  describe("a release whose check failed after it went live", () => {
+    const HOLD = "the last deploy went live and smoke failed after it: auto-merge waits until a deploy passes or the owner answers its card";
+    const waits = (id: string) => db.runEvents(id).filter((e) => e.type === "merge.wait").map((e) => e.summary);
+    const merges = () => tracker.log.filter((l) => l.startsWith("merge "));
+    /** Issue 8's pull request #42, built and passed by the reviewer; returns the reviewer's run. */
+    const reviewed = async () => {
+      const builder = await runs.start(OTHER, "dispatcher");
+      await runs.onHook(builder.id, "Stop", { last_assistant_message: "READY PR 42" });
+      const reviewer = db.liveRuns().find((r) => r.role === "reviewer")!;
+      await runs.onHook(reviewer.id, "Stop", { last_assistant_message: "Read the diff.\n\nREVIEW OK" });
+      return db.getRun(reviewer.id)!;
+    };
+    beforeEach(() => {
+      review = true;
+      merge = { auto: true, method: "squash" };
+      tracker.deployJobs = async () => [
+        { name: "deploy", conclusion: "success" },
+        { name: "smoke", conclusion: "failure" },
+      ];
+    });
+
+    it("holds auto-merge with the pull request in its place in the line, and merges it once a later deploy passes", async () => {
+      await merged(30 * MIN);
+      deploys = [dep(Date.now() - 20 * MIN, { conclusion: "failure" })];
+      await runs.monitor();
+      const [card] = db.openCards();
+      expect(card!.detail).toBe(
+        ["https://github.com/acme/widgets/issues/7", "", "smoke failed after this deploy went live:", "- deploy 9000, carrying #41: https://github.com/acme/widgets/actions/runs/9000", "", "Auto-merge waits while this card is open: it goes on once a deploy passes or you answer."].join("\n"),
+      );
+      const reviewer = await reviewed();
+      expect(reviewer.status).toBe("checking");
+      expect(waits(reviewer.id)).toEqual([`pull request #42 waits to merge: ${HOLD}`]);
+      expect(runs.mergeLineView()).toMatchObject([{ pr: 42, place: 1, text: HOLD }]);
+      // Said once, however many passes it waits.
+      await runs.monitor();
+      await runs.monitor();
+      expect(waits(reviewer.id)).toHaveLength(1);
+      expect(merges()).toEqual([]);
+      expect(db.getRun(reviewer.id)!.status).toBe("checking");
+      // A later deploy passes: the card closes, and the line moves.
+      deploys = [...deploys, dep(Date.now() - 2 * MIN)];
+      await runs.monitor();
+      await runs.monitor();
+      expect(db.getCard(card!.id)).toMatchObject({ status: "dismissed", answer: "deploy 9001 passed" });
+      expect(db.events(100, "acme/widgets").find((e) => e.type === "card.closed")!.summary).toBe("deploy 9001 passed: the card on smoke failing after a deploy is closed, and auto-merge goes on");
+      expect(merges()).toEqual(["merge 42 squash 1f3a9c0"]);
+    });
+
+    it("goes on once the owner answers the card", async () => {
+      await merged(30 * MIN);
+      deploys = [dep(Date.now() - 20 * MIN, { conclusion: "failure" })];
+      await runs.monitor();
+      const reviewer = await reviewed();
+      expect(runs.deployHold()).toBe(HOLD);
+      expect(merges()).toEqual([]);
+      await runs.answer(db.openCards()[0]!.id, { option: 0 });
+      expect(runs.deployHold()).toBeNull();
+      await runs.monitor();
+      expect(merges()).toEqual(["merge 42 squash 1f3a9c0"]);
+      expect(db.getRun(reviewer.id)!.status).toBe("done");
+    });
+
+    it("keeps holding while the card is snoozed, and leaves a handed-over pull request with the owner", async () => {
+      await merged(30 * MIN);
+      deploys = [dep(Date.now() - 20 * MIN, { conclusion: "failure" })];
+      await runs.monitor();
+      db.snoozeCard(db.openCards()[0]!.id, Date.now() + 60 * MIN);
+      expect(db.openCards()).toEqual([]);
+      await reviewed();
+      await runs.monitor();
+      expect(merges()).toEqual([]);
+      expect(runs.deployHold()).toBe(HOLD);
+    });
+
+    it("does not hold with the switch off, when auto-merge is off, or on a deploy that failed outright", async () => {
+      await merged(30 * MIN);
+      deploys = [dep(Date.now() - 20 * MIN, { conclusion: "failure" })];
+      await runs.monitor();
+      expect(db.openCards()).toHaveLength(1);
+      merge = { ...merge, holdOnFailedDeploy: false } as typeof merge;
+      expect(runs.deployHold()).toBeNull();
+      await reviewed();
+      expect(merges()).toEqual(["merge 42 squash 1f3a9c0"]);
+      merge = { auto: false, method: "squash" };
+      expect(runs.deployHold()).toBeNull();
+      // A deploy whose deploy job failed left production as it was: its card asks, and nothing is held.
+      merge = { auto: true, method: "squash" };
+      await runs.answer(db.openCards().find((c) => c.kind === "stuck")!.id, { option: 0 });
+      tracker.deployJobs = async () => [{ name: "deploy", conclusion: "failure" }];
+      for (const r of db.mergedRuns(0, "acme/widgets").filter((r) => r.pr === 42)) db.updateRun(r.id, { merged_at: Date.now() - 10 * MIN });
+      deploys = [deploys[0]!, dep(Date.now() - 5 * MIN, { conclusion: "failure" })];
+      await runs.monitor();
+      expect(db.openCards().filter((c) => c.kind === "stuck").map((c) => c.question)).toEqual(["#8 Add a version endpoint\nthe deploy of #42 failed: retry it, or open a ci-fixer on main?"]);
+      expect(runs.deployHold()).toBeNull();
+    });
   });
 
   it("keeps a merge live once its deploy is no longer among the runs read", async () => {

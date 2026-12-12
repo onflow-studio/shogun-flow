@@ -7,7 +7,7 @@ import { portRange, slotRange, STACK_SLOTS } from "../src/core/ports.ts";
 import { parseProposals } from "../src/core/proposals.ts";
 import { loadRoles, parseRole, placeholderWarnings, roleOnFollowUps, triggerText } from "../src/core/roles.ts";
 import type { VerifiedCheck } from "../src/core/types.ts";
-import { checksIn, checksText, checkVerify, doneNote, failedProposal, heldByVerifier, lineStep, mergedHead, outcomeOf, parseVerifyVerdict, VERIFY_PLACE_WAIT_MS, VERIFY_WAIT_MAX_MS, verifiedCard, verifierPorts, verifierStack, verifyRecord } from "../src/core/verifier.ts";
+import { checksIn, checksLine, checksText, checkVerify, doneNote, failedProposal, heldByVerifier, lineStep, mergedHead, outcomeOf, parseVerifyVerdict, VERIFY_PLACE_WAIT_MS, VERIFY_WAIT_MAX_MS, verifiedCard, verifierPorts, verifierStack, verifyRecord } from "../src/core/verifier.ts";
 import { whenText } from "../src/team.ts";
 
 const CHECKS = ["build the web image locally", "run its migrator against a local database", "open a diagram in the lesson editor and confirm the type label shows"];
@@ -32,6 +32,11 @@ describe("the role", () => {
     expect(whenText(role.trigger)).toMatch(/merge leaves checks/);
     expect(placeholderWarnings(role.prompt, role.trigger)).toEqual([]);
     expect(role.prompt).toMatch(/no commit, no push, no pull request/);
+    // It reads before it hands a check back, and says exactly what was missing.
+    expect(role.prompt).toMatch(/Never classify a check from its wording alone/);
+    expect(role.prompt).toMatch(/a check that is only a read of code or of GitHub is `done` or `failed`/);
+    expect(role.prompt).toMatch(/Give `missing`: exactly what you lacked/);
+    expect(role.prompt).toMatch(/gh pr view \{\{pr\}\} --repo \{\{repo\}\} --json/);
     expect(roleOnFollowUps(roles, ["verifier"])).toBeNull();
     // A file named verifier with no `on:` keeps the trigger, and a second role on follow-ups is refused.
     expect(parseRole("verifier.md", "---\nname: verifier\n---\nx", "repository").trigger).toEqual({ kind: "follow-up" });
@@ -77,6 +82,18 @@ describe("what a verdict may claim", () => {
       { check: CHECKS[1], status: "failed", saw: "the migrator stops on migration 0042", command: "pnpm db:migrate", lines: ['error: column "kind" already exists'] },
       { check: CHECKS[2], status: "yours", why: "a judgement of taste" },
     ]);
+  });
+
+  it("keeps, on a check left for the owner, exactly what was missing and the part the verifier could make", () => {
+    const part = { n: 3, status: "yours", why: "a judgement of taste", missing: "a person's eye on the running app: the local stack is closed to sessions here", saw: "the label is set where the check says", command: "gh pr view 41 --repo acme/widgets --json statusCheckRollup", lines: ["web / build  SUCCESS"] };
+    expect(verified([done(1), done(2), part])[2]).toEqual({ check: CHECKS[2], status: "yours", why: "a judgement of taste", missing: part.missing, saw: part.saw, command: part.command, lines: part.lines });
+    // What was missing stands in for a reason that was not given, and is not said twice.
+    expect(verified([done(1), done(2), { n: 3, status: "yours", missing: "Docker, to build the image" }])[2]).toEqual({ check: CHECKS[2], status: "yours", why: "Docker, to build the image" });
+    // A part claimed in words alone, or behind a command that proves nothing, is dropped: the check is still the owner's, as said.
+    expect(verified([done(1), done(2), { ...part, lines: [] }])[2]).toEqual({ check: CHECKS[2], status: "yours", why: "a judgement of taste", missing: part.missing });
+    expect(verified([done(1), done(2), { ...part, command: "echo fine" }])[2]).toEqual({ check: CHECKS[2], status: "yours", why: "a judgement of taste", missing: part.missing });
+    // Whatever it carries, it is never done: the card stays open for the owner.
+    expect(outcomeOf(verified([done(1), done(2), part]))).toBe("yours");
   });
 
   it("refuses a verdict that reports nothing, a check not on the list, or one twice", () => {
@@ -153,6 +170,33 @@ describe("the card after the verifier", () => {
     expect(mergedHead("no such head; x")).toBe("no such head; x");
   });
 
+  it("says under each check left for the owner what was missing, and what the verifier could check of it", () => {
+    const part = { n: 3, status: "yours", why: "needs a person's eye", missing: "the app running with a browser on it: the local stack is closed to sessions here", saw: "the label is set where the check says, and the web checks passed on the merge", command: "gh pr view 41 --repo acme/widgets --json statusCheckRollup", lines: ["web / build  SUCCESS", "web / e2e  SUCCESS"] };
+    const checks = verified([{ n: 1, status: "yours", why: "needs Docker", missing: "Docker, to build the image with the packaging script" }, yours(2), part]);
+    const card = verifiedCard(QUESTION, checks);
+    expect(card.question).toBe("#7 Add a health endpoint: pull request #41 is merged; 3 checks are left for you");
+    expect(card.detail).toBe(
+      [
+        "Follow-up for you:",
+        "Left for you:",
+        `- ${CHECKS[0]} (needs Docker)`,
+        "  missing: Docker, to build the image with the packaging script",
+        `- ${CHECKS[1]} (a judgement of taste)`,
+        `- ${CHECKS[2]} (needs a person's eye)`,
+        "  missing: the app running with a browser on it: the local stack is closed to sessions here",
+        "  what it could check: the label is set where the check says, and the web checks passed on the merge",
+        "  ran: gh pr view 41 --repo acme/widgets --json statusCheckRollup",
+        "  > web / build  SUCCESS",
+        "  > web / e2e  SUCCESS",
+      ].join("\n"),
+    );
+    // Still the card a merge left, and its checks read the same.
+    expect(leftForOwner({ kind: "report", detail: card.detail, choices: [] })).toBe(true);
+    // An event names what was missing, never the command behind the part that was made.
+    expect(checksLine(checks)).toContain("(Docker, to build the image with the packaging script)");
+    expect(checksLine(checks)).not.toContain("gh pr view");
+  });
+
   it("closes with a note in parentheses, which is never an answer of the owner's", () => {
     expect(doneNote(verified([done(1), done(2), done(3)]))).toBe("(verified: the verifier ran all 3 checks and they passed)");
     expect(doneNote([{ check: "x", status: "done" }])).toBe("(verified: the verifier ran the check and it passed)");
@@ -172,10 +216,10 @@ describe("the card after the verifier", () => {
 describe("the CTO", () => {
   it("never reads the card a merge left, as written or as the verifier rewrote it", () => {
     const ctx = { choices: [], live: false, ask: [] };
-    const never = { why: "a check left after a merge is the owner's to make", crosses: "unsure" };
+    const never = { why: "its pull request is merged, and the checks the merge left are the owner's to make", crosses: "unsure" };
     expect(decidable({ kind: "report", question: QUESTION, detail: DETAIL, choices: [] }, ctx)).toEqual(never);
     const card = verifiedCard(QUESTION, verified([done(1), failed(2), yours(3)]));
-    expect(decidable({ kind: "report", ...card, choices: [], verify: verifyRecord("failed", 1) }, ctx)).toEqual(never);
+    expect(decidable({ kind: "report", ...card, choices: [], verify: verifyRecord("failed", 1) }, ctx)).toEqual({ why: "its pull request is merged, and a check the merge left failed when the verifier ran it: what happens next is the owner's", crosses: "unsure" });
     // Triage rewrote its line: what the verifier wrote is kept in `before`, and it is still the owner's.
     expect(decidable({ kind: "report", question: "The migrator fails.", detail: card.detail, choices: [], before: { ...card, choices: [] } }, ctx)).toEqual(never);
   });
@@ -212,7 +256,7 @@ describe("the session's ports", () => {
   });
 
   it("are said to the session, or that it has none", () => {
-    expect(verifierStack(null, "darwin")).toMatch(/cannot bind a port or reach localhost.*`yours`/);
+    expect(verifierStack(null, "darwin")).toMatch(/cannot bind a port or reach localhost.*`yours`.*in `missing`.*agent\.localStack/);
     expect(verifierStack("42490-42499", "darwin")).toMatch(/SHOGUN_PORTS \(42490-42499; PORT holds the first\).*Docker itself is closed/);
     expect(verifierStack("42490-42499", "linux")).toMatch(/in one command\.$/);
   });

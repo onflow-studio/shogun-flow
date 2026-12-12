@@ -35,6 +35,8 @@ export interface TrainDeps {
   yard?: TrainYard;
   /** `merge.train`, and whether the daemon may merge at all here: auto-merge on on this machine, the project live. */
   config(): { train?: Partial<TrainConfig>; auto: boolean; live: boolean };
+  /** Why nothing may merge now (a release whose check failed after it went live), or null: a green train waits with its riders aboard. */
+  held?(): string | null;
   /** The branch a rider's run works on. */
   branchOf(run: string): string | null;
   /** The checks failing on the base branch now; null when it could not be read. */
@@ -59,6 +61,8 @@ export class Trains {
   private turn: Promise<unknown> = Promise.resolve();
   /** Whether this pass's train ended with its riders merged or sent back: they are out of the line by the next pass. */
   private settled = false;
+  /** The last wait a green train said, so each is said once. */
+  private said: string | null = null;
 
   constructor(private d: TrainDeps) {}
 
@@ -340,6 +344,14 @@ export class Trains {
       again();
       return;
     }
+    const held = this.d.held?.() ?? null;
+    if (held) {
+      const summary = `${trainName(car)} is green and waits to merge: ${held}`;
+      if (this.said !== summary) this.say("train.held", summary);
+      this.said = summary;
+      return;
+    }
+    this.said = null;
     this.say("train.green", `${trainName(car)} is green: the full checks passed once for ${car.riders.length === 1 ? "it" : `all ${car.riders.length}`} on pull request #${car.pr}`);
     try {
       await this.d.codeHost.merge(car.pr, "merge", pr!.head);

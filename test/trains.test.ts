@@ -173,6 +173,22 @@ describe("a green train", () => {
     expect(trains.state()).toMatchObject({ car: null, landed: null, next: 2 });
   });
 
+  it("waits green, with its riders aboard, while nothing may merge, and merges once that is over", async () => {
+    let held: string | null = "the last deploy went live and smoke failed after it: auto-merge waits until a deploy passes or the owner answers its card";
+    trains = new Trains({ ...deps, held: () => held });
+    await trains.pass(waiting(41, 42), 0, T0);
+    host.set(90, { checks: "green" });
+    await trains.pass(waiting(41, 42), 0, T0 + 10 * MIN);
+    await trains.pass(waiting(41, 42), 0, T0 + 11 * MIN);
+    expect(host.log.filter((l) => l.startsWith("merge "))).toEqual([]);
+    expect(types().filter((t) => t.startsWith("train."))).toEqual(["train.formed", "train.held"]);
+    expect(last("train.held")).toBe(`train 1 (#41, #42) is green and waits to merge: ${held}`);
+    expect(trains.state().car).toMatchObject({ n: 1, pr: 90 });
+    held = null;
+    await trains.pass(waiting(41, 42), 0, T0 + 12 * MIN);
+    expect(host.log.filter((l) => l.startsWith("merge "))).toEqual(["merge 90 merge t-shogun/train-1"]);
+  });
+
   it("closes a rider the code host did not mark merged, after a while, and says so", async () => {
     await trains.pass(waiting(41), 0, T0);
     host.set(90, { checks: "green" });
