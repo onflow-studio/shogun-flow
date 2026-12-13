@@ -90,6 +90,21 @@ export function issueFlags(issue: Issue): AuditIssue["flags"] {
 const has = (issue: Issue, label: string) => issue.labels.some((l) => l.toLowerCase() === label.toLowerCase());
 const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
+/** Where the tracker keeps an accepted move to later or won't do: a label each, or on Linear a state. */
+export type ParkedLabels = Partial<Pick<Config["tracker"], "laterLabel" | "wontDoLabel" | "laterState" | "wontDoState">>;
+
+/**
+ * Whether an issue was already set aside, as an accepted `later` or `wont-do` leaves it: in the state
+ * the config names for it, else carrying its label. Such an issue stays open on the tracker, so this
+ * is all that tells it from one nobody decided on.
+ */
+export function parkedAs(i: Pick<Issue, "labels" | "state">, t: ParkedLabels): "later" | "wont-do" | null {
+  const at = (state: string | undefined, label: string | undefined) => (state ? i.state?.toLowerCase() === state.toLowerCase() : !!label && i.labels.some((l) => l.toLowerCase() === label.toLowerCase()));
+  if (at(t.wontDoState, t.wontDoLabel)) return "wont-do";
+  if (at(t.laterState, t.laterLabel)) return "later";
+  return null;
+}
+
 /** Where an issue stands for shogun-flow: a skip label first, then a run, the review, ready, plan and the next list. */
 export function auditState(input: Pick<AuditInput, "tracker" | "live" | "ready" | "next">): (i: Issue) => AuditIssue["state"] {
   const t = input.tracker;

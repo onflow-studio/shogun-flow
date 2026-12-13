@@ -302,6 +302,57 @@ export function suggestionsText(proposals: Array<Pick<IssueProposal, "what" | "w
   return proposals.length ? proposals.map((p) => `- ${p.what}: ${p.why}`).join("\n") : "(none open)";
 }
 
+/** The events a decision on a suggestion writes: the owner's accept, the accept after the wait, the owner's reject. */
+export const DECIDED_TYPES = ["proposal.accepted", "proposal.auto", "proposal.rejected"] as const;
+/** How far back the product manager is told what was decided, and how many decisions at most. */
+export const DECIDED_MS = 30 * 86_400_000;
+export const DECIDED_MAX = 60;
+const DECIDED_WORDS: Record<(typeof DECIDED_TYPES)[number], string> = {
+  "proposal.accepted": "accepted by the owner",
+  "proposal.auto": "accepted on its own after two hours without an answer",
+  "proposal.rejected": "declined by the owner",
+};
+
+/**
+ * What was decided on the product manager's suggestions lately, as a role or the chat is told it, newest
+ * first, one a line with its day (`- 2026-12-13: move #13 to later (accepted on its own after …)`), read
+ * from the decisions' own events (`DECIDED_TYPES`, whose summary names the move after its first colon).
+ * One line per move, its latest decision; `(nothing decided lately)` without any. It is told so it does
+ * not propose the same again: an accepted move is made, a declined one stays declined.
+ */
+export function decidedText(events: Array<{ ts: number; type: string; summary: string }>): string {
+  const seen = new Set<string>();
+  const lines: string[] = [];
+  for (const e of [...events].reverse().sort((a, b) => b.ts - a.ts)) {
+    const how = DECIDED_WORDS[e.type as (typeof DECIDED_TYPES)[number]];
+    const cut = e.summary.indexOf(": ");
+    if (!how || cut < 0) continue;
+    const what = e.summary.slice(cut + 2).trim();
+    if (!what || seen.has(what)) continue;
+    seen.add(what);
+    lines.push(`- ${new Date(e.ts).toISOString().slice(0, 10)}: ${what} (${how})`);
+    if (lines.length >= DECIDED_MAX) break;
+  }
+  return lines.length ? lines.join("\n") : "(nothing decided lately)";
+}
+
+/**
+ * Whether the issue already stands where a move would put it, in words (`set aside for later`), or null:
+ * such a proposal changes nothing, so it makes no card. `queue`: the queue shogun-flow reads the issue on
+ * (`ready`, `plan`, `next`), which wins over a label an older move left; `parked`: set aside by an accepted
+ * later or won't do; `human`: labelled the owner's own task. A rank asked on the next list is a change.
+ */
+export function alreadyThere(p: Pick<IssueProposal, "move" | "rank">, at: { queue: string | null; parked: "later" | "wont-do" | null; human: boolean }): string | null {
+  if (p.move === "build") return at.queue === "ready" ? "queued to build" : null;
+  if (p.move === "plan") return at.queue === "plan" ? "queued to plan" : null;
+  if (p.move === "next") return at.queue === "next" && p.rank === null ? "on the next list" : null;
+  if (p.move === "human") return at.human ? "your own task" : null;
+  if (at.queue) return null;
+  if (p.move === "later") return at.parked === "later" ? "set aside for later" : null;
+  if (p.move === "wont-do") return at.parked === "wont-do" ? "marked won't do" : null;
+  return null;
+}
+
 /** Whether a move is accepted on its own after the wait: harmless, old enough, and not on a pattern the owner wants asked every time. */
 export function autoAccepts(p: Pick<IssueProposal, "move">, card: Pick<Card, "ts">, askedEveryTime: (pattern: string) => boolean, now: number): boolean {
   if (!HARMLESS.includes(p.move)) return false;

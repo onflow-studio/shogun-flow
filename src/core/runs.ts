@@ -9,8 +9,8 @@ import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { KIND_TYPES } from "../activity.ts";
 import { isQuiet } from "../log.ts";
-import { type AuditInput, auditState } from "../audit.ts";
-import { STATE_WORDS } from "../whatsnext.ts";
+import { type AuditInput, auditState, parkedAs, type ParkedLabels } from "../audit.ts";
+import { standsWords } from "../whatsnext.ts";
 import { BASE_FIX, baseCardText, baseIssue, baseVerdict, failsOnBase, latestFailed, RERUN_HELD, saidClears, type SaidHold, short } from "./base.ts";
 import { DEPLOY_ITSELF, DEPLOY_WINDOW_MS, deployChanges, type DeployWord, type Episode, episodeDetail, failedAfterDeploy, failedCheck, holdWords, legacyEpisode, passedLast, readEpisode, shippedView, spanWords, withDeploy } from "./deploys.ts";
 import { span, WAKE_GRACE_MS } from "./clock.ts";
@@ -41,7 +41,7 @@ import { dueSlot, heldBy, issuesText, onClock, onlyIssues } from "./schedule.ts"
 import { type Tier, type TierPick, type TierTable, bedrockLaunchModel, claudeLaunchModel, claudeModelMatches, offersModel, tierLaunch, tierOf, unknownModelLine } from "./tiers.ts";
 import { bedrockSpend, readBedrockThrottle } from "./bedrock.ts";
 import { KEEP_METRICS_MS } from "./metrics.ts";
-import { autoAccepts, BODY_MAX, fileRefusal, type IssueProposal, lapsed, movedOn, sameIssue, sameProposal, SUGGESTION_LAPSE_MS, suggestionsText, parseBriefing, parseGoal, parseProposals, PROPOSAL_CHOICES, proposalCardText, proposalKeyOf, proposalPattern, withRank } from "./proposals.ts";
+import { alreadyThere, autoAccepts, BODY_MAX, DECIDED_MS, DECIDED_TYPES, decidedText, fileRefusal, type IssueProposal, lapsed, movedOn, sameIssue, sameProposal, SUGGESTION_LAPSE_MS, suggestionsText, parseBriefing, parseGoal, parseProposals, PROPOSAL_CHOICES, proposalCardText, proposalKeyOf, proposalPattern, withRank } from "./proposals.ts";
 import { HUMAN_TASK, isHumanTask, taskChoices, taskLeftKey, taskSync, taskText } from "./tasks.ts";
 import { type Checkout, COMMENTS_SHOWN, headMoved, type ReviewRead, workText } from "./work-facts.ts";
 import { checksText as verifyChecksText, standingText, VERIFY_TIMEOUT_MS, VERIFY_TURNS, verifierPorts, verifierStack } from "./verifier.ts";
@@ -200,10 +200,10 @@ const KEPT_EVENTS = { types: [...KIND_TYPES.settings.types, "pr.merged", ...TOUC
 /** How the issue of a run on a schedule begins: it works on the project, not on an issue (`src/core/outcome.ts`). */
 export { SCHEDULED };
 
-/** What `issueList` reads where an issue stands with: the tracker's labels, the skip labels, and Linear's ready and next states when they are states. */
-export type IssueLabels = AuditInput["tracker"] & { readyState?: string; nextState?: string };
+/** What `issueList` reads where an issue stands with: the tracker's labels, the skip labels, Linear's ready and next states when they are states, and where an accepted later or won't do is kept (`ParkedLabels`). */
+export type IssueLabels = AuditInput["tracker"] & { readyState?: string; nextState?: string } & ParkedLabels;
 
-/** One issue as a run's `shogun-issue` reads it: the tracker's fields, its ref, and where it stands for shogun-flow in words (`STATE_WORDS`, or `closed`). */
+/** One issue as a run's `shogun-issue` reads it: the tracker's fields, its ref, and where it stands for shogun-flow in words (`standsWords`: the audit's state, or set aside by an accepted later or won't do; or `closed`). */
 export interface IssueItem {
   id: string;
   ref: string;
@@ -1247,7 +1247,7 @@ export class RunManager {
     const ports = wantsStack ? portRange(db.liveRuns().flatMap((r) => (r.ports ? [r.ports] : [])), this.d.daemonPort?.() ?? 0) : null;
     if (wantsStack && !ports) this.noPorts.add(id);
     const promptFile = join(runDir, "prompt.txt");
-    const vars: Record<Exclude<PlaceholderName, (typeof CARD_PLACEHOLDERS)[number]>, string | number> = { ask: this.agentOf(kind).ask, number: issue.id, issue: issueRef(issue.id), title: issue.title, body: issue.body || "(no description)", url: issue.url, repo: project, branch, base: this.d.baseBranch, pr: after?.pr ?? "", lane, lanes: lanesText(this.lanes()), stack: stackText(this.stack(ports), "session"), event: after?.vars?.event ?? "", issues: after?.vars?.issues ?? "", goal: this.goal() || "(no goal yet)", suggestions: suggestionsText(this.proposals().map((x) => x.proposal)), ...planWords(this.d.tracker.kind, issue.id, comments) };
+    const vars: Record<Exclude<PlaceholderName, (typeof CARD_PLACEHOLDERS)[number]>, string | number> = { ask: this.agentOf(kind).ask, number: issue.id, issue: issueRef(issue.id), title: issue.title, body: issue.body || "(no description)", url: issue.url, repo: project, branch, base: this.d.baseBranch, pr: after?.pr ?? "", lane, lanes: lanesText(this.lanes()), stack: stackText(this.stack(ports), "session"), event: after?.vars?.event ?? "", issues: after?.vars?.issues ?? "", goal: this.goal() || "(no goal yet)", suggestions: suggestionsText(this.proposals().map((x) => x.proposal)), decided: this.decided(), ...planWords(this.d.tracker.kind, issue.id, comments) };
     const notes = [...(deps.length ? [depsLine(deps)] : []), ...(after?.note ? [after.note] : [])];
     const withNote = (prompt: string) => (notes.length ? `${prompt.trimEnd()}\n\n${notes.join("\n\n")}\n` : prompt);
     writePrivate(promptFile, withNote(fillPrompt(promptFor(role, kind), vars)));
@@ -3393,6 +3393,19 @@ export class RunManager {
     return (this.d.db.setting(`${this.d.project}:goal`) ?? "").trim();
   }
 
+  /** `{{decided}}`: what was accepted, accepted on its own or declined among the suggestions in the last `DECIDED_MS`, newest first (`decidedText`). */
+  decided(now = Date.now()): string {
+    return decidedText(this.d.db.eventsOfTypes([this.d.project], [...DECIDED_TYPES], now - DECIDED_MS));
+  }
+
+  /** Where an open issue already stands for a proposal on it (`alreadyThere`): its queue as the audit reads it, set aside by an accepted move, the owner's own task. */
+  private standsAt(issue: Issue): { queue: string | null; parked: "later" | "wont-do" | null; human: boolean } {
+    const labels = this.d.issueLabels?.();
+    const named = (state?: string) => (state && issue.state?.toLowerCase() === state.toLowerCase() ? [issue.id] : []);
+    const state = labels ? auditState({ tracker: labels, live: [], ready: named(labels.readyState), next: named(labels.nextState) })(issue) : "open";
+    return { queue: state === "ready" || state === "plan" || state === "next" ? state : null, parked: labels ? parkedAs(issue, labels) : null, human: isHumanTask(issue.labels) };
+  }
+
   private proposalKey(cardId: number): string {
     return `${this.d.project}:hr.proposal:${cardId}`;
   }
@@ -3422,7 +3435,9 @@ export class RunManager {
    * The `PROPOSE …` lines a message ends with, from a role's report (`run`) or the product manager's
    * chat (no run): each is a `suggestion` card the owner accepts or rejects on What's next, kept as
    * HR's proposals are; while a proposal on the same issue (or a new issue of the same title) is open,
-   * a new one writes that card again in place (`proposal.updated`), and the same one again adds nothing. A new issue on a tracker that cannot file one is left out, with a `proposal.failed`
+   * a new one writes that card again in place (`proposal.updated`), and the same one again adds nothing. A move the
+   * issue already stands at (`alreadyThere`: one accepted before, say) and one the owner rejected in the same words
+   * make no card, each with a `proposal.skipped` event. A new issue on a tracker that cannot file one is left out, with a `proposal.failed`
    * event. Nothing moves here. Returns the proposals made.
    */
   async propose(message: string, run: Run | null, by = "product-manager"): Promise<IssueProposal[]> {
@@ -3458,6 +3473,14 @@ export class RunManager {
       // What the owner rejected does not come back in the same words.
       if (this.d.db.suggestionRejected(this.d.project, question)) {
         const summary = `${p.what} was not suggested again: the owner rejected it`.slice(0, 300);
+        if (run) this.event(run, "shogun", "proposal.skipped", summary);
+        else this.d.db.addEvent(this.d.project, null, by, "proposal.skipped", summary);
+        continue;
+      }
+      // A move the issue already stands at (one accepted before among them) changes nothing: no card, and the owner is not asked twice.
+      const there = issue && !issue.closed ? alreadyThere(p, this.standsAt(issue)) : null;
+      if (there) {
+        const summary = `${p.what} was not suggested again: ${issueRef(p.issue)} is already ${there}`.slice(0, 300);
         if (run) this.event(run, "shogun", "proposal.skipped", summary);
         else this.d.db.addEvent(this.d.project, null, by, "proposal.skipped", summary);
         continue;
@@ -3594,7 +3617,7 @@ export class RunManager {
       state: i.state ?? null,
       closed: i.closed === true,
       closedAt: i.closed ? (i.closedAt ?? null) : null,
-      stands: i.closed ? "closed" : STATE_WORDS[state(i)],
+      stands: i.closed ? "closed" : standsWords(state(i), labels ? parkedAs(i, labels) : null),
       body: i.body,
     }));
   }
@@ -6078,6 +6101,7 @@ export class RunManager {
       issues: "",
       goal: this.goal() || "(no goal yet)",
       suggestions: "",
+      decided: "",
       ...planWords(this.d.tracker.kind, ""),
       number: "",
       issue: "(the project)",
@@ -6316,6 +6340,7 @@ export class RunManager {
       issues: "",
       goal: this.goal() || "(no goal yet)",
       suggestions: "",
+      decided: "",
       ...planWords(this.d.tracker.kind, run.issue),
       number: run.issue,
       issue: issueRef(run.issue),

@@ -258,17 +258,21 @@ export class LinearTracker implements Tracker {
     const plan = o.plan ? [o.plan] : [];
     const waitingLabel = "label" in o.waiting ? [o.waiting.label] : [];
     const leave = this.leavePlan();
+    // A label an accepted later or won't do left goes with any other move, so the issue never reads as both.
+    const laterLabel = o.later ? ("label" in o.later ? [o.later.label] : []) : ["later"];
+    const wontDoLabel = o.wontDo ? ("label" in o.wontDo ? [o.wontDo.label] : []) : ["wont-do"];
+    const set = [...laterLabel, ...wontDoLabel];
     if (as === "next") {
       const to = o.next ?? { label: "next" };
       if ("label" in to) await this.ensureLabel(to.label, "#D8C8A0", "Lined up: shogun-flow pulls it into the queue as the queue empties");
-      await this.update(issue, { ...("state" in to ? { state: to.state } : { add: to.label }), remove: [...this.readyLabel(), ...plan, ...waitingLabel], leave }, note);
+      await this.update(issue, { ...("state" in to ? { state: to.state } : { add: to.label }), remove: [...this.readyLabel(), ...plan, ...waitingLabel, ...set], leave }, note);
       return;
     }
     if (as === "later" || as === "wont-do") {
       const to = as === "later" ? (o.later ?? { label: "later" }) : (o.wontDo ?? { label: "wont-do" });
       const nextLabel = o.next && "label" in o.next ? [o.next.label] : [];
       if ("label" in to) await this.ensureLabel(to.label, "#3F6674", as === "later" ? "Later: the product manager's move, accepted by the owner" : "Won't do: the product manager's move, accepted by the owner");
-      await this.update(issue, { ...("state" in to ? { state: to.state } : { add: to.label }), remove: [...this.readyLabel(), ...plan, ...waitingLabel, ...nextLabel], leave }, note);
+      await this.update(issue, { ...("state" in to ? { state: to.state } : { add: to.label }), remove: [...this.readyLabel(), ...plan, ...waitingLabel, ...nextLabel, ...(as === "later" ? wontDoLabel : laterLabel)], leave }, note);
       return;
     }
     if (as === "waiting") {
@@ -281,16 +285,16 @@ export class LinearTracker implements Tracker {
       return;
     }
     if (as === "ready") {
-      await this.update(issue, "label" in o.ready ? { add: o.ready.label, remove: [...plan, ...waitingLabel], leave } : { state: o.ready.state, remove: [...plan, ...waitingLabel] }, note);
+      await this.update(issue, "label" in o.ready ? { add: o.ready.label, remove: [...plan, ...waitingLabel, ...set], leave } : { state: o.ready.state, remove: [...plan, ...waitingLabel, ...set] }, note);
       return;
     }
     if (o.planState) {
-      await this.update(issue, { state: o.planState, remove: this.readyLabel() }, note);
+      await this.update(issue, { state: o.planState, remove: [...this.readyLabel(), ...set] }, note);
       return;
     }
     if (!o.plan) throw new Error("linear: no plan label is set (tracker.planLabel)");
     await this.ensureLabel(o.plan, "#B4F0FF", "Rough: a planner writes it up for a builder, and the owner decides");
-    await this.update(issue, { add: o.plan, remove: this.readyLabel() }, note);
+    await this.update(issue, { add: o.plan, remove: [...this.readyLabel(), ...set] }, note);
   }
 
   /** With a plan state, how a move that sets no state takes an issue out of it: to the backlog. */

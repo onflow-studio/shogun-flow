@@ -333,6 +333,7 @@ export const PLACEHOLDERS = [
   { name: "event", holds: "the event the role runs on: its type and summary (`deploy.failed: the deploy of #41 failed`); empty on a schedule", filled: ON_THE_PROJECT },
   { name: "issues", holds: "the open issues the role's `only:` matches, one a line with id, title and address; `(none)` without any, and empty for a role without `only:`", filled: ON_THE_PROJECT },
   { name: "suggestions", holds: "the suggestions open on the project (the product manager's `PROPOSE` lines the owner has not accepted or rejected yet), one a line as `- queue #10 to build: why`; `(none open)` without any", filled: ON_THE_PROJECT },
+  { name: "decided", holds: "what was decided on the product manager's suggestions in the last 30 days, newest first, one a line with its day and who decided (`- 2026-12-13: move #13 to later (accepted on its own after two hours without an answer)`; accepted by the owner, accepted on its own, declined by the owner); `(nothing decided lately)` without any", filled: ON_THE_PROJECT },
   { name: "goal", holds: "the project's goal as the owner wrote it on Planning (`<project>:goal`), one paragraph; `(no goal yet)` without one", filled: ON_THE_PROJECT },
 ] as const satisfies ReadonlyArray<{ name: string; holds: string; filled: readonly FilledAt[] }>;
 
