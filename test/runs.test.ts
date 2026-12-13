@@ -18,7 +18,7 @@ import { grantChoices } from "../src/core/grants.ts";
 import { RECOMMENDED_AFTER_MS } from "../src/core/rules.ts";
 import { REPORT_CHOICES } from "../src/core/report-answer.ts";
 import { parseRole } from "../src/core/roles.ts";
-import { SUGGESTION_LAPSE_MS } from "../src/core/proposals.ts";
+import { AUTO_ACCEPT_MS, SUGGESTION_LAPSE_MS } from "../src/core/proposals.ts";
 import { REREAD_WAIT_MS, agentSetupFiles, CARRY_ON_MAX, carryOnDelay, depsLine, fixFirst, keptForOwner, NO_CHECKS_MS, ownClaudeDir, RunManager, type RunDeps } from "../src/core/runs.ts";
 import { type BaseChecks, type Checks, type CodeHost, DEPS_LENT, type DeployRun, type Issue, type MergeMethod, type PrState, type Run, type Sessions, type Tracker, type Typing, type Workspace } from "../src/core/types.ts";
 import { holdOf } from "../src/inbox.ts";
@@ -5831,6 +5831,90 @@ describe("roles on a trigger", () => {
     db.updateRun(pm!.id, { started_at: Date.now() - 7 * 3_600_000 });
     await runs.monitor();
     expect(prompt(db.liveRuns()[0]!.id)).toBe("Open:\n(none open)");
+  });
+
+  it("never proposes again what was accepted on its own or declined: the issue stands where the move left it, and the next round is told what was decided", async () => {
+    deps.issueLabels = () => ConfigSchema.parse({}).tracker;
+    const LATER: Issue = { ...OTHER, id: "34", title: "Align the widths", labels: ["Improvement"] };
+    const DROP: Issue = { ...OTHER, id: "56", title: "Rewrite it", labels: [] };
+    const issues = [ISSUE, OTHER, LATER, DROP];
+    tracker.issue = async (id) => issues.find((i) => i.id === id) ?? null;
+    tracker.open = async () => issues;
+    // As the trackers do it: an accepted later leaves the issue open, with the later label.
+    tracker.mark = async (id, as) => {
+      tracker.log.push(`mark ${id} ${as}`);
+      if (as === "later") LATER.labels = ["Improvement", "later"];
+    };
+    const skipped = () =>
+      db
+        .events(200, "acme/widgets")
+        .filter((e) => e.type === "proposal.skipped")
+        .map((e) => e.summary)
+        .reverse();
+    await runs.propose("PROPOSE later #34: polish, and nothing in it is broken\nPROPOSE wont-do #56: it costs more than it is worth", null);
+    const [, drop] = db.suggestionCards("acme/widgets");
+    await runs.autoAcceptProposals(Date.now() + AUTO_ACCEPT_MS);
+    expect(tracker.log.filter((l) => l.startsWith("mark "))).toEqual(["mark 34 later"]);
+    runs.rejectProposal(drop!.id);
+    expect(db.suggestionCards("acme/widgets")).toEqual([]);
+
+    // The next round reads the issue where the accepted move left it, not as one nobody decided on.
+    const listed = await runs.issueList();
+    expect(listed.find((i) => i.id === "34")!.stands).toBe("set aside for later (already decided: leave it)");
+    expect(listed.find((i) => i.id === "56")!.stands).toBe("not queued");
+
+    // And it is told what was decided, with the day and who decided.
+    extraRoles = [parseRole("product-manager.md", "---\nname: product-manager\non: every 6h\n---\nDecided:\n{{decided}}", "repository")];
+    await runs.monitor();
+    const [pm] = db.liveRuns();
+    const day = new Date().toISOString().slice(0, 10);
+    expect(prompt(pm!.id)).toBe(`Decided:\n- ${day}: mark #56 as won't do (declined by the owner)\n- ${day}: move #34 to later (accepted on its own after two hours without an answer)`);
+
+    // Ten hours later it says both again in other words: no card for either, and nothing moves.
+    await says(pm!.id, "Read it all.\n\nPROPOSE later #34: visual polish, and the batch waits anyway\nPROPOSE wont-do #56: not worth the cost");
+    expect(db.suggestionCards("acme/widgets")).toEqual([]);
+    expect(skipped()).toEqual(["move #34 to later was not suggested again: #34 is already set aside for later", "mark #56 as won't do was not suggested again: the owner rejected it"]);
+    expect(tracker.log.filter((l) => l.startsWith("mark "))).toEqual(["mark 34 later"]);
+
+    // A different move on the issue set aside is a change, and so is the same move once the owner took the label off.
+    expect((await runs.propose("PROPOSE plan #34: the redesign it waited for merged yesterday", null)).map((p) => p.what)).toEqual(["queue #34 to plan"]);
+    for (const c of db.suggestionCards("acme/widgets")) await runs.acceptProposal(c.id);
+    LATER.labels = ["Improvement"];
+    expect((await runs.propose("PROPOSE later #34: the owner took it off the queue again", null)).map((p) => p.what)).toEqual(["move #34 to later"]);
+  });
+
+  it("makes no card for a move to where the issue already is: queued, on the next list, the owner's own task", async () => {
+    deps.issueLabels = () => ({ ...ConfigSchema.parse({}).tracker, nextLabel: "next" });
+    const issues: Issue[] = [
+      { ...OTHER, id: "10", labels: ["ready"] },
+      { ...OTHER, id: "11", labels: ["shogun:plan"] },
+      { ...OTHER, id: "12", labels: ["next"] },
+      { ...OTHER, id: "13", labels: ["Human Task"] },
+      { ...OTHER, id: "14", labels: ["wont-do"] },
+      { ...OTHER, id: "15", labels: ["later", "ready"] },
+    ];
+    tracker.issue = async (id) => issues.find((i) => i.id === id) ?? null;
+    const made = await runs.propose(
+      ["PROPOSE build #10: a", "PROPOSE plan #11: b", "PROPOSE next #12: c", "PROPOSE human #13: d", "PROPOSE wont-do #14: e", "PROPOSE later #15: f"].join("\n"),
+      null,
+    );
+    // #15 is queued to build whatever label an older move left on it: moving it to later is a change.
+    expect(made.map((p) => p.what)).toEqual(["move #15 to later"]);
+    expect(
+      db
+        .events(200, "acme/widgets")
+        .filter((e) => e.type === "proposal.skipped")
+        .map((e) => e.summary)
+        .reverse(),
+    ).toEqual([
+      "queue #10 to build was not suggested again: #10 is already queued to build",
+      "queue #11 to plan was not suggested again: #11 is already queued to plan",
+      "move #12 to next was not suggested again: #12 is already on the next list",
+      "make #13 your own task was not suggested again: #13 is already your own task",
+      "mark #14 as won't do was not suggested again: #14 is already marked won't do",
+    ]);
+    // A rank on the next list is a change, and so is any move on an issue that stands elsewhere.
+    expect((await runs.propose("PROPOSE next #12 at 1: g\nPROPOSE later #14: h", null)).map((p) => p.what)).toEqual(["move #12 to next, at 1", "move #14 to later"]);
   });
 
   it("a scheduled product manager's report keeps its briefing and its suggested goal per project, with events, beside its proposals", async () => {

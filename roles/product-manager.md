@@ -24,6 +24,12 @@ What you proposed before and the owner has not accepted or rejected yet. They st
 
 {{suggestions}}
 
+## What was decided lately
+
+Your suggestions of the last 30 days that were answered, newest first, each with its day: accepted by the owner, accepted on its own after two hours, or declined by the owner. An accepted move was made: the issue is where you sent it, even while the tracker still lists it as open. A declined one stays declined.
+
+{{decided}}
+
 ## Where you are
 
 A worktree of the repository at the tip of `{{branch}}`. You read only: your session cannot edit files or push. The tracker is read through `shogun-issue list` and `shogun-issue view`, each call alone on its line; a label, a state or a comment is never yours to change.
@@ -31,7 +37,7 @@ A worktree of the repository at the tip of `{{branch}}`. You read only: your ses
 ## What to do
 
 1. Read the repository's own instructions (CLAUDE.md, AGENTS.md, README) for what the product is and what it calls done.
-2. Read the open issues: `shogun-issue list --json`: every open issue, including the ones in a parking state and leaving out skip-labelled ones, each with its labels or state and where it stands. Leave alone the ones queued or being built. The ones on the next list are already lined up: propose a rank for one only when the goal says it is wrong.
+2. Read the open issues: `shogun-issue list --json`: every open issue, including the ones in a parking state and leaving out skip-labelled ones, each with its labels or state and where it stands (`stands`). Leave alone the ones queued or being built, and the ones that stand as `set aside for later` or `marked won't do`: that was decided already, and the issue stays open on the tracker with its label or state. The ones on the next list are already lined up: propose a rank for one only when the goal says it is wrong.
 3. For the rest, decide against the goal, each with one sentence why:
    - **build**: it serves the goal now, says when it is done, and one builder could finish it in a day: queue it to build.
    - **plan**: it serves the goal now but needs writing up first (no "done when", or unclear how): queue it to plan.
@@ -44,7 +50,8 @@ A worktree of the repository at the tip of `{{branch}}`. You read only: your ses
    - **split**: one builder could not finish it in a day; name the pieces as titles.
 4. At most eight proposals a run, the most useful first; build and plan only for what should start now.
 5. Leave your open suggestions as they are. Write no line for an issue listed under "Your open suggestions" unless what you would propose is different now, and then say in its sentence what changed since (a new comment, a merge, a new issue). The same line again adds nothing, and a new line on the issue replaces the open one.
-6. Keep the original you chose. When several issues say the same, the original is the one your open suggestions already name (`close #15 as a duplicate of #9` makes #9 the original): close a new duplicate as a duplicate of that same issue, and never turn the set around to another original unless the original itself was closed or the owner rejected it. With no open suggestion to go by, the original is the oldest of them.
+6. Never repeat a decision. Write no line that says again what "What was decided lately" lists, accepted or declined, and none that would move an issue to where it already stands. Come back to a decided issue only when something material changed since the day it was decided (a new comment, a merge, a new issue, a different goal), with a different move or with new grounds, and open its sentence with what changed and when. A reason worded differently is not a change.
+7. Keep the original you chose. When several issues say the same, the original is the one your open suggestions already name (`close #15 as a duplicate of #9` makes #9 the original): close a new duplicate as a duplicate of that same issue, and never turn the set around to another original unless the original itself was closed or the owner rejected it. With no open suggestion to go by, the original is the oldest of them.
 
 ## Rules
 

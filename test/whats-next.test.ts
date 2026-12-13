@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import { noCommandRefusal } from "../bin/shogun-guard.mjs";
 import { ClaudeAgent } from "../src/adapters/claude.ts";
 import { Phone } from "../src/adapters/ntfy.ts";
-import { auditIssues, newIssue } from "../src/audit.ts";
+import { auditIssues, newIssue, parkedAs } from "../src/audit.ts";
 import { ConfigSchema, saveConfig } from "../src/config.ts";
 import { Db } from "../src/core/db.ts";
 import { HrChat, type HrView, PmChat } from "../src/core/hr.ts";
@@ -317,8 +317,24 @@ describe("the suggestions", () => {
 
 describe("the brief and the view (pure)", () => {
   it("says no goal yet and no issues plainly, and counts the issues it leaves out", () => {
-    expect(pmBrief({ goal: "", issues: [], audit: [], next: [], proposals: [], canFile: true })).toEqual({ goal: "(no goal yet)", issues: "(no open issues)", suggestions: "(none open)", filing: FILING_WORDS.can });
+    expect(pmBrief({ goal: "", issues: [], audit: [], next: [], proposals: [], canFile: true })).toEqual({ goal: "(no goal yet)", issues: "(no open issues)", suggestions: "(none open)", decided: "(nothing decided lately)", filing: FILING_WORDS.can });
     expect(pmBrief({ goal: "", issues: [], audit: [], next: [], proposals: [], canFile: false }).filing).toBe(FILING_WORDS.cannot);
+    expect(pmBrief({ goal: "", issues: [], audit: [], next: [], proposals: [], canFile: true, decided: "- 2026-12-13: move #13 to later (accepted by the owner)" }).decided).toBe("- 2026-12-13: move #13 to later (accepted by the owner)");
+    // An issue an accepted move set aside stays open on the tracker: it stands as decided, by its label or its state, unless it is queued.
+    const set = [
+      { ...issue("21", "Add themes"), labels: ["Later"] },
+      { ...issue("22", "Rewrite in Rust"), state: "Won't Do" },
+      { ...issue("23", "Add a theme switch"), labels: ["later", "ready"] },
+      issue("24", "Add a footer"),
+    ];
+    const stands = auditIssues({ tracker: ConfigSchema.parse({}).tracker, issues: set, live: [], newIssue: { url: "", where: "github" } }).issues;
+    const brief = pmBrief({ goal: "g", issues: set, audit: stands, next: [], proposals: [], canFile: true, parked: { laterLabel: "later", wontDoState: "won't do" } }).issues;
+    expect(brief.split("\n").filter((l) => l.startsWith("  ") && !l.includes("(no description)")).map((l) => l.trim().split(" · ")[0])).toEqual(["set aside for later (already decided: leave it)", "marked won't do (already decided: leave it)", "queued to build", "not queued"]);
+    expect(parkedAs(set[0]!, { laterLabel: "later", wontDoLabel: "wont-do" })).toBe("later");
+    // Where the config names a state, the label alone says nothing.
+    expect(parkedAs(set[0]!, { laterLabel: "later", laterState: "Later" })).toBeNull();
+    expect(parkedAs(set[3]!, { laterLabel: "later", wontDoLabel: "wont-do" })).toBeNull();
+    expect(parkedAs(set[0]!, {})).toBeNull();
     const many = Array.from({ length: 160 }, (_, i) => issue(String(i + 1), `Issue ${i + 1}`));
     expect(pmBrief({ goal: "g", issues: many, audit: [], next: [], proposals: [], canFile: true }).issues).toMatch(/\n\n10 more open issues are not shown\.$/);
     const [open] = parseProposals("PROPOSE plan #4: needs a plan");

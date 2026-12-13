@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- The product manager no longer proposes again what was already decided. An issue moved to later or marked won't do stays open on the tracker with its label (or its Linear state), and the next round read it as not queued and proposed the same move, opening a new suggestion every few hours. Such an issue now stands as `set aside for later` or `marked won't do` in `shogun-issue list` and in the chat's list; the product manager's prompt lists what was accepted, accepted on its own or declined in the last 30 days, each with its day (`{{decided}}`), to come back to only when something material changed; and a line that would move an issue to where it already stands makes no card (`proposal.skipped`). On Linear, queuing or lining up an issue takes its `later` or `wont-do` label off.
 - The scorecard on Status keeps its first and last columns off the page's edges: the figures' names were cut on the left.
 - A follow-up card whose verifier session a daemon restart cut short gets one more session after the start, two in all, instead of going to the owner unverified.
 - The board's first read is fast again on a machine with thousands of runs: `GET /api/overview` went from most of a second of the daemon's time to well under a tenth (indexes on the runs, cards and events; fewer reads per project; role files read only when they change). The board reads once per burst of changes, rests as long as the last read took, and no longer says the daemon is not answering for one slow answer.

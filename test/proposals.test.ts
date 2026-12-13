@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { AUTO_ACCEPT_MS, autoAccepts, lapsed, movedOn, sameIssue, sameProposal, suggestionsText, SUGGESTION_LAPSE_MS, BODY_MAX, BRIEFING_MAX, fileRefusal, GOAL_MAX, moveLine, moveWords, parseBriefing, parseGoal, parseProposals, proposalCardText, proposalsByIssue, TITLE_MAX, withoutProposals, withRank } from "../src/core/proposals.ts";
+import { alreadyThere, AUTO_ACCEPT_MS, autoAccepts, DECIDED_MAX, decidedText, lapsed, movedOn, sameIssue, sameProposal, suggestionsText, SUGGESTION_LAPSE_MS, BODY_MAX, BRIEFING_MAX, fileRefusal, GOAL_MAX, moveLine, moveWords, parseBriefing, parseGoal, parseProposals, proposalCardText, proposalsByIssue, TITLE_MAX, withoutProposals, withRank } from "../src/core/proposals.ts";
 
 describe("the product manager's proposals", () => {
   it("reads the PROPOSE lines of a report, in every form, one per issue", () => {
@@ -254,5 +254,50 @@ describe("the product manager's proposals", () => {
     expect(sameProposal(file!, edited!)).toBe(false);
     expect(suggestionsText([done!, dup!])).toBe("- close #12 as done: the export is on the base\n- close #34 as a duplicate of #9: the same crash");
     expect(suggestionsText([])).toBe("(none open)");
+  });
+
+  it("says what was decided lately, newest first, with the day and who decided, one line per move", () => {
+    const at = (iso: string) => Date.parse(iso);
+    const events = [
+      { ts: at("2026-12-12T20:46:52Z"), type: "proposal.auto", summary: "accepted after two hours: move SKL-1428 to later" },
+      { ts: at("2026-12-13T00:10:00Z"), type: "proposal.rejected", summary: "the owner rejected: mark #14 as won't do" },
+      { ts: at("2026-12-13T01:00:00Z"), type: "proposal.accepted", summary: "the owner accepted: file a new issue: Export the cart, filed as #90 and queued to build" },
+      { ts: at("2026-12-13T02:47:20Z"), type: "proposal.auto", summary: "accepted after two hours: move SKL-1498 to later" },
+      // Another kind of event, and one with no move named, are not decisions.
+      { ts: at("2026-12-13T03:00:00Z"), type: "proposal", summary: "product-manager proposes to move #1 to later: why" },
+      { ts: at("2026-12-13T03:00:00Z"), type: "proposal.auto", summary: "accepted" },
+    ];
+    expect(decidedText(events)).toBe(
+      [
+        "- 2026-12-13: move SKL-1498 to later (accepted on its own after two hours without an answer)",
+        "- 2026-12-13: file a new issue: Export the cart, filed as #90 and queued to build (accepted by the owner)",
+        "- 2026-12-13: mark #14 as won't do (declined by the owner)",
+        "- 2026-12-12: move SKL-1428 to later (accepted on its own after two hours without an answer)",
+      ].join("\n"),
+    );
+    // The same move decided twice is one line, its latest decision.
+    const twice = [events[0]!, { ts: at("2026-12-14T09:00:00Z"), type: "proposal.rejected", summary: "the owner rejected: move SKL-1428 to later" }];
+    expect(decidedText(twice)).toBe("- 2026-12-14: move SKL-1428 to later (declined by the owner)");
+    expect(decidedText([])).toBe("(nothing decided lately)");
+    const many = Array.from({ length: DECIDED_MAX + 5 }, (_, i) => ({ ts: i, type: "proposal.auto", summary: `accepted after two hours: move #${i} to later` }));
+    expect(decidedText(many).split("\n")).toHaveLength(DECIDED_MAX);
+  });
+
+  it("knows a move to where the issue already stands, by its queue first, then what set it aside", () => {
+    const nowhere = { queue: null, parked: null, human: false };
+    const move = (m: string, rank: number | null = null) => ({ move: m as never, rank });
+    expect(alreadyThere(move("later"), { ...nowhere, parked: "later" })).toBe("set aside for later");
+    expect(alreadyThere(move("wont-do"), { ...nowhere, parked: "wont-do" })).toBe("marked won't do");
+    expect(alreadyThere(move("later"), { ...nowhere, parked: "wont-do" })).toBeNull();
+    expect(alreadyThere(move("later"), nowhere)).toBeNull();
+    // A queue wins over a label an older move left.
+    expect(alreadyThere(move("later"), { queue: "ready", parked: "later", human: false })).toBeNull();
+    expect(alreadyThere(move("build"), { ...nowhere, queue: "ready" })).toBe("queued to build");
+    expect(alreadyThere(move("plan"), { ...nowhere, queue: "plan" })).toBe("queued to plan");
+    expect(alreadyThere(move("build"), { ...nowhere, queue: "plan" })).toBeNull();
+    expect(alreadyThere(move("next"), { ...nowhere, queue: "next" })).toBe("on the next list");
+    expect(alreadyThere(move("next", 2), { ...nowhere, queue: "next" })).toBeNull();
+    expect(alreadyThere(move("human"), { ...nowhere, human: true })).toBe("your own task");
+    for (const m of ["done", "duplicate", "split", "file"]) expect(alreadyThere(move(m), { queue: "ready", parked: "later", human: true })).toBeNull();
   });
 });

@@ -6,12 +6,12 @@
 // `pmBrief` is what the product manager's chat session is told when it starts: the goal, the open
 // issues as the daemon knows them through `Tracker.open()` (so GitHub and Linear read alike) and the
 // suggestions already open. It lives outside the core because it reads the issues audit.
-import type { AuditIssue } from "./audit.ts";
+import { type AuditIssue, parkedAs, type ParkedLabels } from "./audit.ts";
 import { type DispatchPlan, placeHeld, thenWords, type Waiting, waitNowKind } from "./core/dispatcher.ts";
 import type { HrView } from "./core/hr.ts";
 import { issueRef, SCHEDULED } from "./core/outcome.ts";
 import type { ParkView } from "./core/park.ts";
-import { AUTO_ACCEPT_MS, fileRefusal, HARMLESS, type IssueProposal, type Move, moveLine, moveWords, suggestionsText } from "./core/proposals.ts";
+import { AUTO_ACCEPT_MS, decidedText, fileRefusal, HARMLESS, type IssueProposal, type Move, moveLine, moveWords, suggestionsText } from "./core/proposals.ts";
 import type { Card, Issue, Run } from "./core/types.ts";
 import type { PipelineItem, PipelineView } from "./pipeline.ts";
 
@@ -233,6 +233,17 @@ export const STATE_WORDS: Record<AuditIssue["state"], string> = {
   open: "not queued",
 };
 
+/** An issue an accepted move already set aside (`parkedAs`): decided, not waiting to be sorted. */
+export const PARKED_WORDS: Record<"later" | "wont-do", string> = {
+  later: "set aside for later (already decided: leave it)",
+  "wont-do": "marked won't do (already decided: leave it)",
+};
+
+/** Where an issue stands in words: what queues or holds it first, then a move that set it aside, else not queued. */
+export function standsWords(state: AuditIssue["state"], parked: "later" | "wont-do" | null): string {
+  return state === "open" && parked ? PARKED_WORDS[parked] : STATE_WORDS[state];
+}
+
 const FLAG_WORDS: Record<AuditIssue["flags"][number], string> = { "no-done-when": "says nothing about when it is done", large: "looks larger than one pull request", parent: "has sub-issues" };
 
 /** The issue's body on one line, cut to `BODY_CHARS`. */
@@ -251,21 +262,23 @@ export const FILING_WORDS = {
 /**
  * What the product manager's prompt is filled with: `{{goal}}`, `{{issues}}` (each open issue: its ref and
  * title, where it stands, its labels or state, what could stall it, and the start of its body),
- * `{{suggestions}}` (the ones open now, which it does not propose again) and `{{filing}}` (whether a new
- * issue it proposes can be filed from here).
+ * `{{suggestions}}` (the ones open now, which it does not propose again), `{{decided}}` (what was accepted
+ * or declined lately, `decidedText`, which it does not propose again either) and `{{filing}}` (whether a new
+ * issue it proposes can be filed from here). An issue an accepted move set aside (`parked`: the tracker's
+ * later and won't-do labels or states) stands as that, not as not queued.
  */
-export function pmBrief(o: { goal: string; issues: Issue[]; audit: AuditIssue[]; next: string[]; proposals: IssueProposal[]; canFile: boolean }): { goal: string; issues: string; suggestions: string; filing: string } {
+export function pmBrief(o: { goal: string; issues: Issue[]; audit: AuditIssue[]; next: string[]; proposals: IssueProposal[]; canFile: boolean; parked?: ParkedLabels; decided?: string }): { goal: string; issues: string; suggestions: string; decided: string; filing: string } {
   const audit = new Map(o.audit.map((i) => [i.id, i]));
   const rank = new Map(o.next.map((id, i) => [id, i + 1]));
   const shown = o.issues.slice(0, BRIEF_ISSUES);
   const lines = shown.map((i) => {
     const a = audit.get(i.id);
-    const state = a ? (a.state === "next" && rank.has(i.id) ? `on the next list at ${rank.get(i.id)}` : STATE_WORDS[a.state]) : "not queued";
+    const state = a ? (a.state === "next" && rank.has(i.id) ? `on the next list at ${rank.get(i.id)}` : standsWords(a.state, parkedAs(i, o.parked ?? {}))) : "not queued";
     const facts = [state, i.state ? `state: ${i.state}` : "", i.labels.length ? `labels: ${i.labels.join(", ")}` : "", ...(a?.flags ?? []).map((f) => FLAG_WORDS[f]), a?.waits ?? ""].filter(Boolean);
     return `- ${issueRef(i.id)} ${i.title}\n  ${facts.join(" · ")}\n  ${excerpt(i.body)}`;
   });
   const more = o.issues.length - shown.length;
   const issues = lines.length ? `${lines.join("\n")}${more > 0 ? `\n\n${more} more open issues are not shown.` : ""}` : "(no open issues)";
   const suggestions = suggestionsText(o.proposals);
-  return { goal: o.goal || "(no goal yet)", issues, suggestions, filing: o.canFile ? FILING_WORDS.can : FILING_WORDS.cannot };
+  return { goal: o.goal || "(no goal yet)", issues, suggestions, decided: o.decided ?? decidedText([]), filing: o.canFile ? FILING_WORDS.can : FILING_WORDS.cannot };
 }

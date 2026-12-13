@@ -449,6 +449,32 @@ describe("the Linear tracker", () => {
     expect(byState.issues.find((i) => i.identifier === "WID-5")).toMatchObject({ state: "Todo", labels: [] });
   });
 
+  it("takes the later and won't-do labels off an issue queued or lined up again, so it never reads as set aside and queued", async () => {
+    const withLabels = () => {
+      const fake = fakeLinear();
+      fake.labels.push({ id: "l-later", name: "later", team: { id: "t-wid" } }, { id: "l-wont", name: "wont-do", team: { id: "t-wid" } }, { id: "l-next", name: "next", team: { id: "t-wid" } }, { id: "l-plan", name: "shogun:plan", team: { id: "t-wid" } });
+      return fake;
+    };
+    const labelsOf = (x: ReturnType<typeof linear>, id: string) => x.issues.find((i) => i.identifier === id)!.labels;
+    const opts = { plan: "shogun:plan", later: { label: "later" }, wontDo: { label: "wont-do" }, next: { label: "next" } };
+    const a = linear(opts, withLabels());
+    await a.t.mark("WID-5", "later", "set aside");
+    expect(labelsOf(a, "WID-5")).toContain("later");
+    await a.t.mark("WID-5", "wont-do", "dropped");
+    expect(labelsOf(a, "WID-5")).toContain("wont-do");
+    expect(labelsOf(a, "WID-5")).not.toContain("later");
+    for (const as of ["ready", "plan", "next"] as const) {
+      const x = linear(opts, withLabels());
+      await x.t.mark("WID-5", "later", "set aside");
+      await x.t.mark("WID-5", as, "back in");
+      expect(labelsOf(x, "WID-5")).not.toContain("later");
+    }
+    const byState = linear({ ...opts, ready: { state: "Todo" } }, withLabels());
+    await byState.t.mark("WID-5", "wont-do", "dropped");
+    await byState.t.mark("WID-5", "ready", "queued to build");
+    expect(byState.issues.find((i) => i.identifier === "WID-5")).toMatchObject({ state: "Todo", labels: [] });
+  });
+
   it("marks an issue to plan, making the plan label in the team once", async () => {
     const { t, issues, labels, calls } = linear({ plan: "shogun:plan" });
     await t.mark("WID-12", "plan", "queued to plan");
